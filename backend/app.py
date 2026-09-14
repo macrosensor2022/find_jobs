@@ -865,6 +865,17 @@ def get_jobs():
             )
         )
 
+    # Explicit employment-type lookup. `realistic_filters` keeps internships
+    # out of the dashboard and the briefing, so this is how the 178 stored
+    # internships stay reachable rather than merely retained. Most of them
+    # also carry the older pipeline's `is_hidden` flag, so a full listing is
+    # `/api/jobs?job_type=internship&show_hidden=true`.
+    job_type = request.args.get('job_type')
+    if job_type:
+        wanted = [t.strip().lower() for t in job_type.split(',') if t.strip()]
+        if wanted:
+            query = query.filter(db.func.lower(Job.job_type).in_(wanted))
+
     # Hidden gems — a real hidden-role score, not just the boolean flag.
     if request.args.get('hidden_gems') == 'true':
         min_hidden = request.args.get('min_hidden_role', type=int) or 1

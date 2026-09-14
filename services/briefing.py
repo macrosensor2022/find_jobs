@@ -7,6 +7,8 @@ unknown rather than filled in.
 
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import func
+
 from config.settings import Config
 from services import lifecycle, priority, role_family
 
@@ -69,6 +71,14 @@ def realistic_filters(Job, max_age_days=None, now=None, families=None):
         Job.job_quality_score >= Config.MIN_QUALITY_FOR_RANKING,
         (Job.is_applied.is_(False)) | (Job.is_applied.is_(None)),
         Job.duplicate_of_id.is_(None),
+        # Full-time only, by name rather than by accident. NULL passes: an
+        # unrecorded job_type is not evidence of an internship. 178 of 904
+        # stored postings are internships and nothing here named `job_type`
+        # — they were staying out of the default views only because they
+        # tended to fail the role-tier or quality conditions instead, and 8
+        # had reached a positive band anyway.
+        (Job.job_type.is_(None))
+        | (func.lower(Job.job_type).in_(Config.REALISTIC_JOB_TYPES)),
         # Prefer classified target-lane roles over mis-tagged SWE/growth titles
         Job.role_tier.isnot(None),
         (Job.date_posted.is_(None)) | (Job.date_posted >= cutoff),

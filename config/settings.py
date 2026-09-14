@@ -921,6 +921,25 @@ class Config:
     WATCH_MAX_AGE_DAYS = int(os.getenv('WATCH_MAX_AGE_DAYS', '21'))
     SCRAPE_MAX_AGE_DAYS = int(os.getenv('SCRAPE_MAX_AGE_DAYS', '14'))
 
+    # Which `job_type` values count as "a job I could realistically apply to".
+    # The product answers "what full-time early-career roles should I apply to
+    # today", and 178 of 904 stored postings are internships. They were only
+    # staying out of the default views by accident — no filter named
+    # `job_type`; they happened to fail on role tier or quality instead — and
+    # 8 had reached a positive band. Internships are kept in the database and
+    # stay reachable through
+    # `/api/jobs?job_type=internship&show_hidden=true` — `show_hidden` is
+    # needed because 173 of the 178 also carry the older pipeline's
+    # `is_hidden` flag, which `/api/jobs` filters on by default.
+    #
+    # A NULL job_type passes: not knowing the type is not evidence that it is
+    # an internship.
+    REALISTIC_JOB_TYPES = [
+        t.strip().lower()
+        for t in os.getenv('REALISTIC_JOB_TYPES', 'full-time').split(',')
+        if t.strip()
+    ]
+
     # Kept as the historical name for MAX_JOB_AGE_DAYS so existing callers and
     # stored preferences keep working. Both always agree.
     JOB_EXPIRY_DAYS = MAX_JOB_AGE_DAYS

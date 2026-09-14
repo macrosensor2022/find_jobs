@@ -72,14 +72,24 @@ def title_mismatch_score(family_result):
      85  the title is a family title we recognise, but not one an ordinary
          seeker would type ("Business Systems Analyst", "Operations Analyst").
          This is the §5 flagship case.
-     60  the title is an obvious one, but the work is *dominantly* another
-         family ("Software Engineer" whose description is mostly AI work)
-      0  the title is obvious and honestly describes the work
+      0  the title already names its family, so an ordinary search finds it
 
     "Obvious" comes from ``role_family.title_is_obvious`` — one authority for
-    the whole engine. An earlier version decided this locally from the
-    classifier's ``method``, which treated every title in the taxonomy as
-    obvious and scored "Business Systems Analyst" at 0.
+    the whole engine — and it is consulted **before** the classifier's
+    ``method``. That ordering is the point. Asking ``method`` first let a
+    title the user plainly searches for be called hidden because the
+    classifier happened to reach its answer through the description:
+    "Generative AI Associate" scored 97 under the reason "Title names no
+    career family". Two authorities were disagreeing about the same title.
+
+    There used to be a fourth band — 60, for an obvious title whose work is
+    *dominantly* another family. It was removed because it made the product
+    worse in a measurable way: 204 of 271 scored postings (75%) had obvious
+    titles, and the Hidden Gems section rendered 11 of 12 cards for titles
+    like "Associate Data Engineer" and "Data Scientist". A Data Engineering
+    title whose description leans Database / Data Platform is two adjacent
+    target families overlapping, which is ordinary, not a find. Keeping the
+    section trustworthy matters more than that distinction.
     """
     if not family_result:
         return 0.0, None
@@ -88,31 +98,16 @@ def title_mismatch_score(family_result):
 
     if method in ('qa_excluded', 'unclassified'):
         return 0.0, 'Not classified into a target family'
+    if family_result.get('title_is_obvious'):
+        return 0.0, 'Title already names the role family — an ordinary search finds it'
     if method == 'description':
         return 100.0, 'Title names no career family; classified from the work itself'
     if method != 'title':
         return 0.0, None
-
-    if not family_result.get('title_is_obvious'):
-        return 85.0, (
-            f'"{careers.label_for(family)}" work under a title an ordinary '
-            'search would not think to use'
-        )
-
-    # The title is one people search for. It is only a mismatch if the work is
-    # dominantly a *different* family — a secondary family with strictly more
-    # signal evidence than the title's own family. Requiring strictly more
-    # matters: a rich description almost always touches a second family, so a
-    # mere tie is not evidence the title is wrong.
-    secondary = family_result.get('secondary')
-    counts = family_result.get('signal_counts') or {}
-    if secondary and secondary != family:
-        if counts.get(secondary, 0) > counts.get(family, 0):
-            return 60.0, (
-                f'Title reads as {careers.label_for(family)}, but the work is '
-                f'mostly {careers.label_for(secondary)}'
-            )
-    return 0.0, 'Title already names the role family — an ordinary search finds it'
+    return 85.0, (
+        f'"{careers.label_for(family)}" work under a title an ordinary '
+        'search would not think to use'
+    )
 
 
 def responsibility_overlap_score(family_result):

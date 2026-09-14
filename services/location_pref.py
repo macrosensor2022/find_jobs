@@ -23,10 +23,13 @@ Three rules make that answer trustworthy:
    mentioned.
 """
 
+import logging
 import re
 
 from config.settings import Config
 from services.text_utils import normalize
+
+logger = logging.getLogger(__name__)
 
 _REMOTE_RE = re.compile(r'\b(remote|work from home|wfh|distributed|anywhere)\b', re.I)
 _HYBRID_RE = re.compile(r'\bhybrid\b', re.I)
@@ -167,7 +170,22 @@ def detect_remote_type(location, description=''):
 
 
 def get_preferences(overrides=None):
-    """Merge stored preference overrides on top of the config defaults."""
+    """Merge stored preference overrides on top of the config defaults.
+
+    A state named as **both** wanted and excluded is resolved in favour of
+    wanting it. `PUT /api/preferences` writes whatever JSON it is handed with
+    no validation, and the stored row had ended up listing 27 states in both
+    `preferred_states` and `excluded_states` — every state the user had
+    actually chosen. Because the exclusion check in :func:`score_location`
+    runs before the preferred check, each of those states scored 15.0, which
+    is under `LOCATION_BLOCK_MAX`, so 484 postings were hard-blocked out of
+    every default view: Massachusetts, New York, Texas, Ohio, Georgia and
+    California among them.
+
+    Resolving the contradiction the other way is the destructive reading, and
+    it cannot be what someone meant by adding a state to their preferred
+    list. Wanting a place is an explicit act; a stale exclusion is not.
+    """
     prefs = {
         'preferred_states': list(Config.PREFERRED_STATES),
         'acceptable_states': list(Config.ACCEPTABLE_STATES),
@@ -180,6 +198,19 @@ def get_preferences(overrides=None):
         for key, value in overrides.items():
             if key in prefs and value is not None:
                 prefs[key] = value
+
+    wanted = {str(s).upper() for s in prefs['preferred_states']}
+    wanted |= {str(s).upper() for s in prefs['acceptable_states']}
+    contradictory = [s for s in prefs['excluded_states']
+                     if str(s).upper() in wanted]
+    if contradictory:
+        prefs['excluded_states'] = [s for s in prefs['excluded_states']
+                                    if str(s).upper() not in wanted]
+        logger.warning(
+            'Location preferences list %d state(s) as both wanted and '
+            'excluded (%s); treating them as wanted. Edit your location '
+            'preferences to clear this.',
+            len(contradictory), ', '.join(sorted(contradictory)))
     return prefs
 
 

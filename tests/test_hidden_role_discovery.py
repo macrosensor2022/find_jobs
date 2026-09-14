@@ -87,18 +87,31 @@ class HiddenRoleComponentTests(unittest.TestCase):
         self.assertTrue(detail)
 
     def test_obvious_title_whose_work_is_dominantly_another_family(self):
-        """"Software Engineer" with mostly AI responsibilities.
+        """"Software Engineer" with mostly AI responsibilities scores 0.
 
-        Requires the secondary family to have *strictly more* signal evidence:
-        a rich description almost always touches a second family, so a tie is
-        not evidence the title is wrong.
+        This asserted 60.0 when the component was built in isolation, on the
+        reasoning that a data-focused search would miss a Software Engineer
+        posting whose work is really data work.
+
+        The premise stopped holding once **all seven families became target
+        families**. The user searches Software Engineering too, so a Software
+        Engineering title is one they will find — whatever the description
+        leans toward. "Title names family A, work looks like family B" is
+        then just two target families overlapping, which is ordinary.
+
+        The product-validation audit measured the cost of the old rule: 204
+        of 271 scored postings (75%) had obvious titles, and Hidden Gems
+        rendered 11 of 12 cards for "Associate Data Engineer", "Data
+        Scientist" and "AI Engineer" — making the one section whose entire
+        job is surfacing what you would otherwise miss useless.
         """
-        score, _ = title_mismatch_score({
+        score, reason = title_mismatch_score({
             'method': 'title', 'family': 'SOFTWARE_ENGINEERING',
             'secondary': 'AI_ENGINEERING', 'title_is_obvious': True,
             'signal_counts': {'SOFTWARE_ENGINEERING': 3, 'AI_ENGINEERING': 5},
         })
-        self.assertEqual(score, 60.0)
+        self.assertEqual(score, 0.0)
+        self.assertIn('already names', reason)
 
     def test_tied_signal_counts_are_not_a_mismatch(self):
         score, _ = title_mismatch_score({
@@ -505,14 +518,22 @@ class TitleObviousnessAuthorityTests(unittest.TestCase):
                 )
                 self.assertEqual(result['score'], 0, title)
 
-    def test_obvious_title_over_another_familys_work_is_a_partial_mismatch(self):
-        """§5: "Software Engineer" doing mostly data work is worth surfacing."""
+    def test_obvious_title_over_another_familys_work_is_not_hidden(self):
+        """An obvious title is not a find, whatever the description leans to.
+
+        The inverse of this test used to assert a partial mismatch on the §5
+        reading that "Software Engineer" doing data work is worth surfacing.
+        With all seven families in scope the user searches Software
+        Engineering directly, so nothing about this posting is hidden from
+        them — see `test_obvious_title_whose_work_is_dominantly_another_family`
+        for the measured cost of the old rule.
+        """
         result = evaluate_hidden_role(
             family_result=_family('Software Engineer', DATA_WORK),
             skills_matrix=_matrix('Software Engineer', DATA_WORK),
         )
-        self.assertGreater(result['score'], 0)
-        self.assertLess(result['score'], 100)
+        self.assertEqual(result['score'], 0)
+        self.assertFalse(result['is_hidden'])
 
     def test_every_taxonomy_title_is_classified_one_way_or_the_other(self):
         """No title may be left ambiguous — the rule must be total."""
