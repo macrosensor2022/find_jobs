@@ -203,6 +203,38 @@ class Config:
         # Common public boards in target metros (slugs verified via public API)
         {'platform': 'greenhouse', 'slug': 'indeed', 'company': 'Indeed', 'hint': 'Austin, TX'},
         {'platform': 'greenhouse', 'slug': 'dropbox', 'company': 'Dropbox', 'hint': 'Remote'},
+
+        # ---- Phase 6: industry diversification -------------------------
+        # Every slug below returned HTTP 200 with a non-empty payload when
+        # probed on 2026-09-14, and was kept only after confirming the board
+        # actually carries the lanes we were short on. Between them these 20
+        # boards list 12 Database-flavoured and 128 Cloud/Infrastructure roles
+        # -- the two families that showed a single job each pool-wide.
+        #
+        # They also widen industry coverage well beyond consumer tech:
+        # logistics, supply chain, industrial automation, robotics, defense,
+        # aerospace, healthcare technology, laboratory/biotech, utilities and
+        # environmental.
+        {'platform': 'greenhouse', 'slug': 'samsara', 'company': 'Samsara', 'hint': 'Industrial IoT / fleet operations'},
+        {'platform': 'greenhouse', 'slug': 'flexport', 'company': 'Flexport', 'hint': 'Logistics / freight'},
+        {'platform': 'greenhouse', 'slug': 'project44', 'company': 'project44', 'hint': 'Supply chain visibility'},
+        {'platform': 'greenhouse', 'slug': 'fourkites', 'company': 'FourKites', 'hint': 'Supply chain / logistics'},
+        {'platform': 'greenhouse', 'slug': 'nuro', 'company': 'Nuro', 'hint': 'Autonomous transportation'},
+        {'platform': 'greenhouse', 'slug': 'astranis', 'company': 'Astranis', 'hint': 'Aerospace / satellites'},
+        {'platform': 'greenhouse', 'slug': 'pathrobotics', 'company': 'Path Robotics', 'hint': 'Industrial automation / robotics'},
+        {'platform': 'greenhouse', 'slug': 'vannevarlabs', 'company': 'Vannevar Labs', 'hint': 'Defense technology'},
+        {'platform': 'greenhouse', 'slug': 'komodohealth', 'company': 'Komodo Health', 'hint': 'Healthcare technology'},
+        {'platform': 'greenhouse', 'slug': 'ginkgobioworks', 'company': 'Ginkgo Bioworks', 'hint': 'Laboratory / biotech'},
+        {'platform': 'lever', 'slug': 'shieldai', 'company': 'Shield AI', 'hint': 'Defense / aerospace'},
+        {'platform': 'lever', 'slug': 'arcadia', 'company': 'Arcadia', 'hint': 'Utilities / energy data'},
+        {'platform': 'ashby', 'slug': 'abridge', 'company': 'Abridge', 'hint': 'Healthcare technology'},
+        {'platform': 'ashby', 'slug': 'sardine', 'company': 'Sardine', 'hint': 'Financial services / fraud'},
+        {'platform': 'ashby', 'slug': 'watershed', 'company': 'Watershed', 'hint': 'Environmental / climate'},
+        {'platform': 'ashby', 'slug': 'vanta', 'company': 'Vanta', 'hint': 'Security compliance'},
+        {'platform': 'ashby', 'slug': 'cohere', 'company': 'Cohere', 'hint': 'AI research'},
+        {'platform': 'ashby', 'slug': 'linear', 'company': 'Linear', 'hint': 'Developer tools'},
+        {'platform': 'ashby', 'slug': 'openai', 'company': 'OpenAI', 'hint': 'AI research'},
+        {'platform': 'ashby', 'slug': 'runway', 'company': 'Runway', 'hint': 'AI / media'},
     ]
 
     # Legacy location strings for post-filter (prefer TARGET_STATES)

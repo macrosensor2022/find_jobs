@@ -2,8 +2,10 @@
 
 689 of 882 stored postings had no usable description, which pinned their
 match score into a 53-58 band and held them at REVIEW. The text was not
-missing from the world, only from our copy: 135 of those jobs carried a real
-Greenhouse / Lever / Ashby / SmartRecruiters apply URL.
+missing from the world, only from our copy: those jobs carried a real
+Greenhouse / Lever / Ashby / SmartRecruiters / Workday apply URL. Workday
+alone accounts for 265 of them -- the insurers, utilities, health systems and
+manufacturers whose early-career roles never reach a startup ATS.
 
 The first live run enriched 115, found 20 postings that had been removed, and
 corrected 49 posting dates — **48 of which moved older**. One "Junior Data
@@ -30,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config.settings import Config  # noqa: E402
 from services.enrichment import (  # noqa: E402
-    EMPTY, ENRICHED, FAILED, GONE, MIN_IMPROVEMENT_CHARS, OUTCOMES,
+    BLOCKED, EMPTY, ENRICHED, FAILED, GONE, MIN_IMPROVEMENT_CHARS, OUTCOMES,
     SUPPORTED_PLATFORMS, UNCHANGED, UNSUPPORTED, candidate_url, enrich_job,
     identify, needs_enrichment,
 )
@@ -59,6 +61,9 @@ class FakeSession:
     def __init__(self, routes):
         self.routes = routes
         self.requested = []
+
+    def post(self, url, **kwargs):
+        return self.get(url, **kwargs)
 
     def get(self, url, **kwargs):
         self.requested.append(url)
@@ -122,13 +127,14 @@ class IdentifyTests(unittest.TestCase):
                 self.assertEqual(identify(url), expected)
 
     def test_unsupported_hosts_are_declined_not_guessed(self):
-        """A Workday or LinkedIn link has no public per-job JSON API we can
-        rely on, so it is left alone rather than scraped speculatively."""
-        for url in ('https://pnc.wd5.myworkdayjobs.com/External/job/X',
-                    'https://www.linkedin.com/jobs/view/123',
+        """iCIMS, Oracle, Workable and LinkedIn expose no public per-job JSON
+        we can rely on, so they are left alone rather than scraped
+        speculatively. Workday *is* supported -- see WorkdayTests."""
+        for url in ('https://www.linkedin.com/jobs/view/123',
                     'https://careers.jhuapl.edu/jobs/57801?icims=1',
                     'https://apply.workable.com/gen/j/CBFA85E3A4/apply',
-                    'https://egug.fa.us2.oraclecloud.com/hcmUI/x'):
+                    'https://egug.fa.us2.oraclecloud.com/hcmUI/x',
+                    'https://careers.capgemini.com/job/New-York-NY-Junior'):
             with self.subTest(url=url[:44]):
                 self.assertIsNone(identify(url))
 
@@ -294,6 +300,78 @@ class OtherPlatformTests(unittest.TestCase):
         self.assertIn('SQL required', job.description)
 
 
+class WorkdayTests(unittest.TestCase):
+    """265 stored postings point at Workday -- the traditional employers."""
+
+    URL = ('https://aoins.wd5.myworkdayjobs.com/AutoOwners/job/Lansing-MI/'
+           'Business-Intelligence-Developer_R_13426-1')
+
+    def test_tenant_site_and_path_are_parsed(self):
+        self.assertEqual(
+            identify(self.URL),
+            ('workday', 'aoins|wd5|AutoOwners',
+             '/job/Lansing-MI/Business-Intelligence-Developer_R_13426-1'))
+
+    def test_an_optional_locale_segment_is_handled(self):
+        platform, slug, path = identify(
+            'https://crowe.wd12.myworkdayjobs.com/en-US/external_careers'
+            '/job/Chicago-IL-USA/AI-Engineering-Intern_R-5')
+        self.assertEqual(platform, 'workday')
+        self.assertEqual(slug, 'crowe|wd12|external_careers')
+        self.assertTrue(path.startswith('/job/'))
+
+    def test_start_date_becomes_the_posting_date(self):
+        job = FakeJob(application_url=self.URL, date_posted=None)
+        session = FakeSession({'/wday/cxs/': FakeResponse(200, {
+            'jobPostingInfo': {
+                'jobDescription': f'<p>{LONG}</p>',
+                'startDate': '2026-03-25',
+                'postedOn': 'Posted 30+ Days Ago',
+                'title': 'Business Intelligence Developer',
+                'location': 'Lansing, MI'}})})
+        result = enrich_job(job, session)
+        self.assertEqual(result['status'], ENRICHED)
+        self.assertEqual(job.date_posted.date().isoformat(), '2026-03-25')
+        self.assertEqual(job.date_posted_origin, 'workday_first_published')
+
+    def test_the_relative_posted_on_string_is_never_used_as_a_date(self):
+        """"Posted 30+ Days Ago" cannot become a date without inventing
+        precision, so a posting without startDate keeps whatever it had."""
+        job = FakeJob(application_url=self.URL, date_posted=None)
+        session = FakeSession({'/wday/cxs/': FakeResponse(200, {
+            'jobPostingInfo': {'jobDescription': LONG,
+                               'postedOn': 'Posted 30+ Days Ago'}})})
+        result = enrich_job(job, session)
+        self.assertEqual(result['status'], ENRICHED)
+        self.assertIsNone(job.date_posted)
+        self.assertFalse(result['date_corrected'])
+
+    def test_a_live_site_that_404s_the_job_means_it_is_gone(self):
+        job = FakeJob(application_url=self.URL)
+        session = FakeSession({
+            '/wday/cxs/aoins/AutoOwners/job/': FakeResponse(404),
+            '/wday/cxs/aoins/AutoOwners/jobs': FakeResponse(200, {'total': 219}),
+        })
+        self.assertEqual(enrich_job(job, session)['status'], GONE)
+        self.assertEqual(job.application_url_status, 'dead')
+
+    def test_a_dead_site_says_nothing_about_the_job(self):
+        job = FakeJob(application_url=self.URL)
+        session = FakeSession({
+            '/wday/cxs/aoins/AutoOwners/job/': FakeResponse(404),
+            '/wday/cxs/aoins/AutoOwners/jobs': FakeResponse(404),
+        })
+        self.assertNotEqual(enrich_job(job, session)['status'], GONE)
+        self.assertNotEqual(job.application_url_status, 'dead')
+
+    def test_non_workday_hosts_are_not_claimed(self):
+        for url in ('https://careers.jhuapl.edu/jobs/57801',
+                    'https://non-clinical-emory.icims.com/jobs/150075/job',
+                    'https://egug.fa.us2.oraclecloud.com/hcmUI/x'):
+            with self.subTest(url=url[:40]):
+                self.assertIsNone(identify(url))
+
+
 # ---------------------------------------------------------------------------
 # Safety rules
 # ---------------------------------------------------------------------------
@@ -382,6 +460,21 @@ class SafetyTests(unittest.TestCase):
         ]
         for job, session in cases:
             self.assertIn(enrich_job(job, session)['status'], OUTCOMES)
+
+    def test_a_403_is_blocked_not_failed(self):
+        """Several Workday tenants sit behind a WAF. Being refused is an
+        access limitation on our side, never evidence about the posting."""
+        job = FakeJob(application_url='https://citi.wd5.myworkdayjobs.com/2/job/X')
+        session = FakeSession({'/wday/cxs/': FakeResponse(403)})
+        result = enrich_job(job, session)
+        self.assertEqual(result['status'], BLOCKED)
+        self.assertNotEqual(job.application_url_status, 'dead')
+        self.assertEqual(job.description, 'Category: AI/ML/Data')
+
+    def test_blocked_is_distinct_from_gone(self):
+        """403 and "removed from a live board" must never be conflated."""
+        self.assertNotEqual(BLOCKED, GONE)
+        self.assertIn(BLOCKED, OUTCOMES)
 
     def test_enrichment_never_deletes_a_record(self):
         import inspect

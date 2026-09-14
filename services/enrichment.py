@@ -3,9 +3,17 @@
 689 of 882 stored postings have no usable description, which pins their
 candidate-match score into a 53-58 band and holds them at REVIEW as
 provisional. The text is not missing from the world — it is missing from
-*our* copy. 139 of those jobs already carry a real Greenhouse / Lever /
-Ashby / SmartRecruiters apply URL, and every one of those platforms exposes
+*our* copy. Those jobs already carry a real Greenhouse / Lever / Ashby /
+SmartRecruiters / Workday apply URL, and every one of those platforms exposes
 the authoritative posting through a public JSON API.
+
+Workday carries particular weight: 265 stored postings point at it, and they
+are the traditional employers — insurance, utilities, health systems,
+manufacturers, universities, food producers — whose early-career Database and
+Analytics roles never appear on the startup ATSs. Its list endpoint reports
+only a relative age ("Posted 30+ Days Ago"), which cannot become a date
+without inventing precision, so only the detail endpoint's ``startDate`` is
+used.
 
 This module fetches that record and fills in what we did not have.
 
@@ -49,9 +57,17 @@ UNCHANGED = 'unchanged'        # fetched fine, nothing better than what we hold
 GONE = 'gone'                  # live board, job 404 -> the posting is closed
 UNSUPPORTED = 'unsupported'    # no parser for this ATS
 FAILED = 'failed'              # network/board error; tells us nothing about the job
+BLOCKED = 'blocked'            # the host refused us (403/429) — access, not absence
 EMPTY = 'empty'                # API returned no usable description
 
-OUTCOMES = (ENRICHED, UNCHANGED, GONE, UNSUPPORTED, FAILED, EMPTY)
+OUTCOMES = (ENRICHED, UNCHANGED, GONE, UNSUPPORTED, FAILED, BLOCKED, EMPTY)
+
+#: Status codes that mean "we were refused", not "the job is gone". Several
+#: Workday tenants (Citi, Mass General Brigham, Tyson Foods, Applied
+#: Materials) sit behind a WAF that returns 403 to automated clients. That is
+#: an access limitation on our side and must never be read as evidence about
+#: the posting, so it gets its own outcome instead of hiding inside `failed`.
+BLOCKED_STATUS = (401, 403, 429)
 
 #: A fetched description has to beat the stored one by this much before it
 #: replaces it, so a richer record is never traded for a thinner one.
@@ -77,6 +93,17 @@ _PATTERNS = (
         r'^/(?P<slug>[^/]+)/(?P<job_id>\d+)')),
 )
 
+#: Workday is matched separately because its identity lives in the *host*
+#: (the tenant) as well as the path (the site + job path), and an optional
+#: locale segment sits in between.
+#:
+#:   https://aoins.wd5.myworkdayjobs.com/AutoOwners/job/Lansing-MI/BI-Dev_R_1
+#:   https://crowe.wd12.myworkdayjobs.com/en-US/external_careers/job/...
+_WORKDAY_HOST = re.compile(r'^(?P<tenant>[a-z0-9\-]+)\.(?P<wd>wd\d+)'
+                           r'\.myworkdayjobs\.com$', re.I)
+_WORKDAY_PATH = re.compile(
+    r'^(?:/(?P<locale>[a-z]{2}-[A-Z]{2}))?/(?P<site>[^/]+)(?P<job>/job/.+)$')
+
 
 def identify(url):
     """``(platform, slug, job_id)`` for a supported ATS URL, else ``None``.
@@ -91,6 +118,16 @@ def identify(url):
     except ValueError:
         return None
     host = (parts.netloc or '').lower()
+
+    workday_host = _WORKDAY_HOST.match(host)
+    if workday_host:
+        workday_path = _WORKDAY_PATH.match(parts.path or '')
+        if workday_path:
+            # slug carries everything the API call needs.
+            slug = (f"{workday_host.group('tenant')}|{workday_host.group('wd')}"
+                    f"|{workday_path.group('site')}")
+            return 'workday', slug, workday_path.group('job')
+
     for platform, host_re, path_re in _PATTERNS:
         if not host_re.match(host):
             continue
@@ -225,7 +262,45 @@ def _fetch_smartrecruiters(session, slug, job_id):
     )
 
 
+def _fetch_workday(session, slug, job_path):
+    """Workday's CXS API — the employer's own posting record.
+
+    The list endpoint only exposes a *relative* ``postedOn`` ("Posted 30+ Days
+    Ago"), which cannot become a date without inventing precision. The detail
+    endpoint exposes ``startDate`` as a real calendar date, so only that is
+    used.
+
+    Workday matters disproportionately here: 265 stored postings point at it,
+    and they are the traditional employers — insurance, utilities, health
+    systems, manufacturers, universities — whose early-career Database and
+    Analytics roles never appear on the startup ATSs.
+    """
+    tenant, wd, site = slug.split('|', 2)
+    url = (f'https://{tenant}.{wd}.myworkdayjobs.com'
+           f'/wday/cxs/{tenant}/{site}{job_path}')
+    response = session.get(url, timeout=25,
+                           headers={'Accept': 'application/json'})
+    if response.status_code == 404:
+        # Is the site itself alive? Only then is the posting genuinely gone.
+        probe = session.post(
+            f'https://{tenant}.{wd}.myworkdayjobs.com'
+            f'/wday/cxs/{tenant}/{site}/jobs',
+            json={'appliedFacets': {}, 'limit': 1, 'offset': 0,
+                  'searchText': ''},
+            timeout=25, headers={'Accept': 'application/json'})
+        return _payload(None, None, closed=(probe.status_code == 200))
+    response.raise_for_status()
+    info = (response.json() or {}).get('jobPostingInfo') or {}
+    return _payload(
+        description=clean_html(info.get('jobDescription') or ''),
+        # A real calendar date. `postedOn` is relative and never used.
+        posted_at=_iso_to_utc(info.get('startDate')),
+        title=info.get('title'), location=info.get('location'),
+    )
+
+
 FETCHERS = {
+    'workday': _fetch_workday,
     'greenhouse': _fetch_greenhouse,
     'lever': _fetch_lever,
     'ashby': _fetch_ashby,
@@ -270,8 +345,13 @@ def enrich_job(job, session, now=None, apply_changes=True):
     except Exception as exc:                      # network, TLS, bad JSON
         logger.debug('Enrichment failed for job %s: %s',
                      getattr(job, 'id', '?'), exc)
-        return {'status': FAILED, 'platform': platform,
-                'reason': f'{type(exc).__name__}: {exc}'[:160]}
+        message = f'{type(exc).__name__}: {exc}'
+        status = FAILED
+        if any(f' {code} ' in f' {message} ' or f'{code} Client Error' in message
+               for code in BLOCKED_STATUS):
+            status = BLOCKED
+        return {'status': status, 'platform': platform,
+                'reason': message[:160]}
 
     # --- the posting is gone -------------------------------------------
     if payload['closed']:
