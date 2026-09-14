@@ -274,6 +274,25 @@ class SchedulerWiringTests(unittest.TestCase):
         self.assertIn('discovery.next_plan', source)
         self.assertIn("plan['terms']", source)
 
+    def test_scheduler_enriches_after_scraping(self):
+        """Automation requirement: a run must discover *and* enrich, so new
+        stubs do not sit provisional until someone runs a script."""
+        import inspect
+
+        import backend.scheduler as scheduler
+        source = inspect.getsource(scheduler)
+        self.assertIn('enrich_jobs', source)
+        self.assertIn('ENRICHMENT_BUDGET_PER_RUN', source)
+
+    def test_enrichment_failure_cannot_abort_a_run(self):
+        """One refused tenant must not cost us the whole scheduled run."""
+        import inspect
+
+        import backend.scheduler as scheduler
+        source = inspect.getsource(scheduler)
+        block = source[source.index('from services.enrichment import'):]
+        self.assertIn('except Exception', block[:900])
+
     def test_discovery_module_writes_no_job_rows(self):
         import inspect
 

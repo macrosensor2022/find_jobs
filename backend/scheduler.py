@@ -154,6 +154,28 @@ def run_daily_search(app, trigger='scheduled'):
             scrape_state.fail(exc)
             return {'error': str(exc)}
 
+        # Description enrichment (Phase 6). Newly discovered postings often
+        # arrive as a stub; the employer's own ATS has the real text. Budgeted
+        # so a scheduled run stays bounded, and failures are contained — one
+        # refused tenant must never abort the run.
+        try:
+            from services.enrichment import enrich_jobs
+
+            budget = int(getattr(Config, 'ENRICHMENT_BUDGET_PER_RUN', 40))
+            enrich_summary = enrich_jobs(db.session, Job, limit=budget)
+            results['enrichment'] = {
+                k: enrich_summary.get(k)
+                for k in ('attempted', 'enriched', 'gone', 'blocked',
+                          'failed', 'empty', 'date_corrected')
+            }
+            logger.info('ENRICHMENT %s', results['enrichment'])
+        except Exception:
+            logger.exception('Description enrichment failed')
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+
         # Verify application URLs for top ranked jobs (never invents URLs)
         try:
             from services.batch_verify import verify_top_jobs

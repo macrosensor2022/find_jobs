@@ -269,6 +269,11 @@ class Config:
     # How many (term, location) pairs one scheduled run attempts.
     DISCOVERY_QUERY_BUDGET = int(os.getenv('DISCOVERY_QUERY_BUDGET', '24'))
 
+    # How many postings one scheduled run may enrich from their employer ATS.
+    # Bounded so a run stays predictable; the rest are picked up next time,
+    # freshest first.
+    ENRICHMENT_BUDGET_PER_RUN = int(os.getenv('ENRICHMENT_BUDGET_PER_RUN', '40'))
+
     # Kept for optional intern scrapes (github_intern) — not used in default FT scrape
     SEARCH_KEYWORDS_INTERN = [
         "Data Engineer Co-op",
