@@ -418,13 +418,37 @@ def query_variants(selected=None):
     }
 
 
-def all_query_variants(selected=None):
-    """A flat, de-duplicated, order-preserving list of query variants."""
-    out = []
-    for variants in query_variants(selected).values():
-        for variant in variants:
-            if variant not in out:
-                out.append(variant)
+def all_query_variants(selected=None, interleave=True):
+    """A flat, de-duplicated list of query variants.
+
+    Ordered **family-major by default**: one variant from each family, then
+    the next from each, and so on. Any caller that truncates the list — the
+    scheduler used to take the first twelve — therefore still covers every
+    family. Grouping by family instead meant a truncated slice contained only
+    Data Engineering and Analytics terms, which is why Database and Cloud
+    showed one job each in the whole pool.
+
+    Pass ``interleave=False`` for the grouped order when you want a family's
+    variants together.
+    """
+    grouped = query_variants(selected)
+    out, seen = [], set()
+    if not interleave:
+        for variants in grouped.values():
+            for variant in variants:
+                if variant not in seen:
+                    seen.add(variant)
+                    out.append(variant)
+        return out
+
+    rows = list(grouped.values())
+    for index in range(max((len(v) for v in rows), default=0)):
+        for variants in rows:
+            if index < len(variants):
+                variant = variants[index]
+                if variant not in seen:
+                    seen.add(variant)
+                    out.append(variant)
     return out
 
 

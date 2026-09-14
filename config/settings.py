@@ -223,30 +223,19 @@ class Config:
     # "City, ST" strings for the discovery matrix.
     DISCOVERY_LOCATIONS = locations.search_locations()
 
-    # ---- Search keywords — full-time / new-grad DE & analytics lane ----
-    SEARCH_KEYWORDS = [
-        "Data Engineer",
-        "Analytics Engineer",
-        "BI Engineer",
-        "Business Intelligence Engineer",
-        "ETL Developer",
-        "SSIS Developer",
-        "SQL Server",
-        "Azure Data Engineer",
-        "Data Analyst",
-        "Data Scientist",
-        "Power BI Developer",
-        "NLP Engineer",
-        "Machine Learning Engineer",
-        "New Grad Data Engineer",
-        "New Grad Data Analyst",
-        "New Grad Data Scientist",
-        "Entry Level Data Engineer",
-        "Associate Data Engineer",
-        "Junior Data Engineer",
-        "Early Career Data Engineer",
-        "University Grad Data Engineer",
-    ]
+    # ---- Search keywords (V2 §21) ----------------------------------------
+    # Derived from the seven career families rather than hand-written. The old
+    # list was 21 Data Engineering phrases with **no Database and no Cloud
+    # terms at all**, which is why those two families showed one job each in
+    # the entire pool — we were never asking for them.
+    #
+    # Ordered family-major, so even a truncated slice covers every family
+    # instead of exhausting the first one. `services/discovery` rotates
+    # through the full set across scheduled runs.
+    SEARCH_KEYWORDS = careers.all_query_variants()
+
+    # How many (term, location) pairs one scheduled run attempts.
+    DISCOVERY_QUERY_BUDGET = int(os.getenv('DISCOVERY_QUERY_BUDGET', '24'))
 
     # Kept for optional intern scrapes (github_intern) — not used in default FT scrape
     SEARCH_KEYWORDS_INTERN = [

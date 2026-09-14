@@ -101,11 +101,30 @@ def run_daily_search(app, trigger='scheduled'):
 
         schedule = _load_schedule(Preference, Config)
         sources = schedule.get('sources') or list(Config.DAILY_SOURCES)
-        keywords = Config.SEARCH_KEYWORDS[:12]
+
+        # Discovery matrix (Phase 6). The rotating plan replaces a fixed
+        # `SEARCH_KEYWORDS[:12]`, which was twelve Data Engineering phrases
+        # and covered neither Database nor Cloud — the reason those two
+        # families showed a single job each. The cursor advances every run so
+        # successive runs work through different terms and markets.
+        from services import discovery
+
+        plan = discovery.next_plan(db.session, Preference)
+        keywords = plan['terms'] or Config.SEARCH_KEYWORDS[:12]
+        locations = plan['locations'] or list(Config.TARGET_LOCATIONS)
+        logger.info(
+            'DISCOVERY PLAN cursor=%s terms=%s locations=%s families=%s',
+            plan['cursor'], len(keywords), len(locations),
+            sorted(plan['coverage']),
+        )
 
         try:
             scrape_state.begin(trigger=trigger, sources=sources,
-                               params={'sources': sources, 'keywords': keywords})
+                               params={'sources': sources, 'keywords': keywords,
+                                       'discovery_plan': {
+                                           'cursor': plan['cursor'],
+                                           'coverage': plan['coverage'],
+                                       }})
         except scrape_state.ScrapeInProgress as busy:
             logger.info(
                 'SCRAPE SKIPPED — a %s scrape started at %s is still running',
@@ -123,7 +142,7 @@ def run_daily_search(app, trigger='scheduled'):
             results = manager.scrape_all(
                 sources=sources,
                 keywords=keywords,
-                locations=Config.TARGET_LOCATIONS,
+                locations=locations,
                 trigger=trigger,
             )
         except Exception as exc:
