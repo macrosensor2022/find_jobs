@@ -222,7 +222,32 @@ These encode bugs that were fixed and must not come back.
     *fit* that a location cannot support. Nothing is hidden or deleted: the
     numeric priority score is untouched and every posting stays reachable
     through the filters.
-28. **Every ATS board slug must resolve.** A 404 board returns zero jobs from
+28. **A contradictory preference is resolved toward wanting the job, and
+    every default view names its own filters.** `PUT /api/preferences`
+    writes whatever JSON it is handed, and the stored row had come to list 27
+    states in both `preferred_states` and `excluded_states` -- every state
+    the user had actually chosen. The exclusion check runs first, so MA, NY,
+    TX, OH, GA and CA all scored 15.0, under `LOCATION_BLOCK_MAX`, and 484
+    postings were hard-blocked out of every default view. Choosing a state is
+    an explicit act; a stale exclusion is not, so `get_preferences` drops the
+    contradiction and logs it. The wider rule: a gate that decides what the
+    user sees must be **named** in `realistic_filters`. Full-time-only held
+    for months only because internships happened to fail the role-tier and
+    quality conditions -- 8 reached a positive band anyway -- so `job_type`
+    is now a condition of its own, with NULL passing because an unrecorded
+    type is not evidence of an internship.
+29. **A hidden role means "you would not have found this", not "the title
+    and the description disagree".** `role_family.title_is_obvious` decides
+    first, **before** the classifier's `method`; asking `method` first let
+    "Generative AI Associate" score 97 under the reason "Title names no
+    career family", two authorities disagreeing about one title. Because all
+    seven families are targets, a title in any of them is one the user
+    searches, so an obvious title scores 0 however the description leans.
+    Ignoring this cost 204 of 271 scored postings (75%) to obvious titles
+    and filled Hidden Gems with "Associate Data Engineer" and "Data
+    Scientist" -- breaking the one section whose whole job is surfacing what
+    you would otherwise miss.
+30. **Every ATS board slug must resolve.** A 404 board returns zero jobs from
     inside a source reporting `success`, which is how five dead slugs went
     unnoticed. `AtsBoardScraper.health_summary()` / `failure_message()` report
     per-board outcomes into `SourceRun.message` even on an otherwise
