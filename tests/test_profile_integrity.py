@@ -50,7 +50,7 @@ class TestScrapeNeverWritesTheProfile(unittest.TestCase):
 
 class TestGraduationDateHasOneSource(unittest.TestCase):
     def test_config_derives_it_from_education(self):
-        self.assertEqual(Config.grad_date(), date(2027, 12, 15))
+        self.assertEqual(Config.grad_date(), date(2027, 5, 15))
 
     def test_it_matches_the_current_education_entry(self):
         current = next(e for e in Config.EDUCATION if e.get('is_current'))
@@ -62,10 +62,18 @@ class TestGraduationDateHasOneSource(unittest.TestCase):
                          'the app must derive the date from Config.EDUCATION')
 
     def test_it_agrees_with_the_profile_summary(self):
-        # PROFILE_SUMMARY is synced from LinkedIn and says Dec 2027.
-        self.assertIn('Dec 2027', Config.PROFILE_SUMMARY)
+        """All three sources must state the same graduation date.
+
+        The date has lived in three places with two different answers
+        (2027-05-01 here, a literal in backend/app.py, and Dec 2027 in
+        PROFILE_SUMMARY and the stored profile row). The user confirmed
+        **May 2027** on 2026-09-10, so this pins every source to it — the date
+        drives the OPT timeline and the early-career experience gate.
+        """
+        self.assertIn('May 2027', Config.PROFILE_SUMMARY)
+        self.assertNotIn('Dec 2027', Config.PROFILE_SUMMARY)
         self.assertEqual(Config.grad_date().year, 2027)
-        self.assertEqual(Config.grad_date().month, 12)
+        self.assertEqual(Config.grad_date().month, 5)
 
     def test_returns_none_rather_than_guessing(self):
         class NoEducation(Config):

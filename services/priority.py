@@ -12,28 +12,138 @@ unknown on the card.
 from config.settings import Config
 from services.freshness import evaluate as evaluate_freshness
 
-# Recommendation bands (priority score ceilings).
-REC_APPLY_NOW = 80.0
-REC_APPLY = 60.0
-REC_WATCH = 40.0
+# ---------------------------------------------------------------------------
+# Recommendation bands (V2 §17)
+# ---------------------------------------------------------------------------
+# Five bands. Pre-V2 there were four: APPLY NOW / APPLY / WATCH / SKIP.
+# `APPLY` became `HIGH PRIORITY` and `WATCH` became `REVIEW`, and a new
+# `LOW PRIORITY` band was inserted above `SKIP` so that "not worth your time
+# today" is distinguishable from "actively wrong for you".
+#
+# Thresholds live in Config so they are tunable without touching this logic.
+REC_APPLY_NOW = 'APPLY NOW'
+REC_HIGH_PRIORITY = 'HIGH PRIORITY'
+REC_REVIEW = 'REVIEW'
+REC_LOW_PRIORITY = 'LOW PRIORITY'
+REC_SKIP = 'SKIP'
+
+ACTIONS = (REC_APPLY_NOW, REC_HIGH_PRIORITY, REC_REVIEW, REC_LOW_PRIORITY,
+           REC_SKIP)
+
+#: Ordering for display and sorting, strongest first.
+ACTION_RANK = {action: index for index, action in enumerate(ACTIONS)}
+
+#: Values written by the pre-V2 four-band engine -> their V2 equivalent.
+#: Stored rows keep rendering until they are rescored; without this the UI
+#: badge falls back to "Unknown" for every job scored before this change.
+LEGACY_ACTION_ALIASES = {
+    'APPLY': REC_HIGH_PRIORITY,
+    'WATCH': REC_REVIEW,
+    # Historical lowercase variants.
+    'apply_now': REC_APPLY_NOW,
+    'apply': REC_HIGH_PRIORITY,
+    'watch': REC_REVIEW,
+    'skip': REC_SKIP,
+}
+
+_BAND_META = {
+    REC_APPLY_NOW: ('Apply now', 'apply',
+                    'Strongest current fit — apply today'),
+    REC_HIGH_PRIORITY: ('High priority', 'strong',
+                        'Strong fit worth applying to this week'),
+    REC_REVIEW: ('Review', 'watch',
+                 'Worth a look — gaps or unknowns need review first'),
+    REC_LOW_PRIORITY: ('Low priority', 'low',
+                       'Weak fit for your profile — only if you have time'),
+    REC_SKIP: ('Skip', 'skip',
+               'Not a realistic target right now'),
+}
 
 
-def recommendation_for(priority_score):
-    """Map an application-priority score (0-100) to an action recommendation."""
+def canonical_action(action):
+    """Resolve a stored recommendation (possibly pre-V2) to a current band."""
+    if not action:
+        return None
+    text = str(action).strip()
+    if text in ACTION_RANK:
+        return text
+    return LEGACY_ACTION_ALIASES.get(text, LEGACY_ACTION_ALIASES.get(text.lower()))
+
+
+def _band(action, reason=None):
+    label, tone, default_reason = _BAND_META[action]
+    return {'action': action, 'label': label, 'tone': tone,
+            'reason': reason or default_reason}
+
+
+#: Bands that assert the job is a poor target. Only applicable to a posting
+#: we actually assessed — see `recommendation_for`.
+_NEGATIVE_BANDS = (REC_LOW_PRIORITY, REC_SKIP)
+
+#: Bands that assert the job is worth acting on now. Same rule, other
+#: direction: telling the user to drop everything and apply is a claim that
+#: needs evidence behind it.
+_POSITIVE_BANDS = (REC_APPLY_NOW, REC_HIGH_PRIORITY)
+
+
+def recommendation_for(priority_score, confident=None):
+    """Map an application-priority score (0-100) to one of five actions.
+
+    ``confident=False`` clamps the *band* to ``REVIEW`` in both directions.
+    The numeric priority score is untouched and still orders the list — only
+    the label is withheld.
+
+    Both extremes are claims that need evidence:
+
+    * ``LOW PRIORITY`` / ``SKIP`` assert the posting is a poor target. 90% of
+      stored postings have no usable description, so a low score there
+      reflects *missing evidence*, not a bad fit.
+    * ``APPLY NOW`` / ``HIGH PRIORITY`` assert it is worth acting on today. A
+      provisional job can reach those numerically on freshness and opportunity
+      alone, having never had its requirements, skills or seniority checked —
+      so the label would be recommending an application on no evidence of fit.
+
+    ``REVIEW`` is the honest answer for both: worth a human look, and the
+    reason says why. This mirrors the rest of the product — unknown
+    sponsorship stays ``unknown``, an unchecked apply URL stays
+    ``NEEDS_VERIFICATION``.
+
+    ``confident=None`` (the default) applies no clamp, so every pre-existing
+    caller behaves exactly as before.
+    """
     if priority_score is None:
-        return {'action': 'WATCH', 'label': 'Watch', 'tone': 'neutral',
-                'reason': 'Priority not scored yet'}
-    if priority_score >= REC_APPLY_NOW:
-        return {'action': 'APPLY NOW', 'label': 'Apply now', 'tone': 'apply',
-                'reason': 'Strongest current fit — apply today'}
-    if priority_score >= REC_APPLY:
-        return {'action': 'APPLY', 'label': 'Apply', 'tone': 'strong',
-                'reason': 'Good fit worth applying to this week'}
-    if priority_score >= REC_WATCH:
-        return {'action': 'WATCH', 'label': 'Watch', 'tone': 'watch',
-                'reason': 'Monitor — gaps or unknowns need review first'}
-    return {'action': 'SKIP', 'label': 'Skip', 'tone': 'skip',
-            'reason': 'Low value for your profile right now'}
+        return _band(REC_REVIEW, 'Priority not scored yet')
+    if priority_score >= Config.PRIORITY_BAND_APPLY_NOW:
+        action = REC_APPLY_NOW
+    elif priority_score >= Config.PRIORITY_BAND_HIGH:
+        action = REC_HIGH_PRIORITY
+    elif priority_score >= Config.PRIORITY_BAND_REVIEW:
+        action = REC_REVIEW
+    elif priority_score >= Config.PRIORITY_BAND_LOW:
+        action = REC_LOW_PRIORITY
+    else:
+        action = REC_SKIP
+
+    if confident is False and action in _NEGATIVE_BANDS:
+        return _band(
+            REC_REVIEW,
+            'Not enough of the posting could be read to rate it — '
+            'review manually',
+        )
+    if confident is False and action in _POSITIVE_BANDS:
+        return _band(
+            REC_REVIEW,
+            'Ranks highly on freshness, but the posting text was not '
+            'available to confirm the fit — review before applying',
+        )
+    return _band(action)
+
+
+def clamped_band(priority_score, confident=None):
+    """``(action, was_clamped)`` — whether the confidence clamp changed it."""
+    raw = recommendation_for(priority_score)['action']
+    final = recommendation_for(priority_score, confident=confident)['action']
+    return final, raw != final
 
 
 # ---------------------------------------------------------------------------
@@ -209,36 +319,145 @@ def application_effort(description, application_url=None):
 # ---------------------------------------------------------------------------
 # Phase 2 — Application priority score
 # ---------------------------------------------------------------------------
-def application_priority(match, opportunity, quality, job, now=None):
-    """Evidence-based recommendation score combining candidate fit and the
-    practicality of winning + applying. Weights are tuned so candidate fit and
-    verification dominate, competition and effort nudge only."""
+def bonus_for(score, cap, match_score, min_match=None):
+    """Scale a 0-100 signal into a capped bonus, gated on candidate fit.
+
+    Returns ``0.0`` whenever the candidate match is below
+    ``Config.PRIORITY_BONUS_MIN_MATCH``. That gate is the whole point: Hidden
+    Role and Discovery describe *how hard a job was to find*, not how well it
+    suits the candidate, so without it an obscure posting with a weak fit would
+    climb the queue purely for being obscure. Above the gate they act as tie
+    breakers between jobs that are already plausible.
+    """
+    if score is None:
+        return 0.0
+    min_match = (Config.PRIORITY_BONUS_MIN_MATCH if min_match is None
+                 else min_match)
+    if (match_score or 0) < min_match:
+        return 0.0
+    return round(cap * max(0.0, min(100.0, float(score))) / 100.0, 2)
+
+
+def is_confident(measured_weight):
+    """Did enough of the posting get measured to rate candidate fit?
+
+    ``measured_weight`` is the share of the match weight that rested on
+    something actually observed (``matching.evaluate_job``). ``None`` means the
+    caller did not tell us, and is treated as confident so existing callers
+    keep their previous behaviour.
+    """
+    if measured_weight is None:
+        return True
+    return float(measured_weight) >= Config.PRIORITY_CONFIDENCE_MIN_WEIGHT
+
+
+def blend_for(measured_weight):
+    """The priority weight set to use, given how much could be measured."""
+    if is_confident(measured_weight):
+        return dict(Config.PRIORITY_BLEND_CONFIDENT), 'confident'
+    return dict(Config.PRIORITY_BLEND_LOW_CONFIDENCE), 'low_confidence'
+
+
+def application_priority(match, opportunity, quality, job, now=None,
+                         hidden_role=None, discovery=None,
+                         measured_weight=None, explain=False):
+    """Evidence-based recommendation score: where should the time go?
+
+    Two blends, selected by how much of the posting we could actually read:
+
+    * **confident** (``measured_weight >= 0.50``) — candidate fit dominates,
+      because we have the evidence to trust it.
+    * **low confidence** — fit keeps a reduced weight and the remainder moves
+      onto posting freshness and discovery, which are known for *every* job.
+      Without this, the 253 of 279 visible postings with no usable description
+      all collapse onto the same handful of priority values and cannot be
+      ordered at all.
+
+    Discovery is a blend component here rather than a bonus, and carries no
+    weight in the confident blend: where fit is measurable it should decide,
+    and reachability is only a tiebreaker when fit is not. It is never a
+    stand-in for fit.
+
+    Hidden Role stays a capped bonus gated on candidate match, so an obscure
+    posting with a weak fit still cannot climb. Pass ``explain=True`` for the
+    component breakdown.
+    """
     get = job.get if isinstance(job, dict) else lambda k, d=None: getattr(job, k, d)
 
     match_score = (match or {}).get('score') or 0
     opp_score = (opportunity or {}).get('score') or 0
     quality_score = quality or 0
 
-    # Base on candidate fit, moderated by opportunity and trust in the listing.
-    score = (float(match_score) * 0.60
-             + float(opp_score) * 0.25
-             + float(quality_score) * 0.15)
+    # Fall back to the match result's own measurement when not passed in.
+    if measured_weight is None and isinstance(match, dict):
+        measured_weight = match.get('measured_weight')
 
-    # Freshness bonus is contained in opportunity; add a small direct lift for
-    # hot postings so the freshest get a nudge without dominating.
     fresh = evaluate_freshness(get('date_posted'))
+    discovery_value = (discovery or {}).get('score') if isinstance(discovery, dict)         else discovery
+    hidden_score = (hidden_role or {}).get('score') if isinstance(hidden_role, dict)         else hidden_role
+
+    weights, mode = blend_for(measured_weight)
+    base = (
+        float(match_score) * weights['match']
+        + float(opp_score) * weights['opportunity']
+        + float(quality_score) * weights['quality']
+        + float(fresh['score'] or 0) * weights['freshness']
+        + float(discovery_value or 0) * weights['discovery']
+    )
+    score = base
+    components = {'base': round(base, 2)}
+
+    # A step lift for the very freshest postings, on top of the continuous
+    # freshness term above. Same nudge as before the blend existed.
+    freshness_bonus = 0.0
     if fresh['bucket'] in ('hot', 'fresh'):
-        score += 3.0 if fresh['bucket'] == 'hot' else 1.5
+        freshness_bonus = 3.0 if fresh['bucket'] == 'hot' else 1.5
+    score += freshness_bonus
+    components['freshness'] = freshness_bonus
 
     # Entry-level / new-grad signal
     title_l = (get('title') or '').lower()
+    early_bonus = 0.0
     if any(x in title_l for x in ('new grad', 'entry level', 'junior',
                                   'associate', 'university grad',
                                   'early career')):
-        score += 2.0
+        early_bonus = 2.0
+    score += early_bonus
+    components['early_career'] = early_bonus
 
-    # Competition nudges (never overpowers fit/quality).
-    score += competition_adjustment(get('competition_signal'))
+    # Competition nudges (never overpowers fit/quality). Only ever non-zero
+    # when a source supplied a real applicant count.
+    competition = competition_adjustment(get('competition_signal'))
+    score += competition
+    components['competition'] = competition
 
-    # Strength of the match's own sponsor/auth status already lives in opp.
-    return int(round(max(0.0, min(100.0, score))))
+    # ---- Hidden Role bonus (capped, gated on fit) ------------------------
+    hidden_bonus = bonus_for(hidden_score, Config.PRIORITY_HIDDEN_BONUS_MAX,
+                             match_score)
+    discovery_bonus = bonus_for(discovery_value,
+                                Config.PRIORITY_DISCOVERY_BONUS_MAX,
+                                match_score)
+    score += hidden_bonus + discovery_bonus
+    components['hidden_role'] = hidden_bonus
+    components['discovery'] = discovery_bonus
+
+    final = int(round(max(0.0, min(100.0, score))))
+    if not explain:
+        return final
+    return {
+        'score': final,
+        'mode': mode,
+        'confident': is_confident(measured_weight),
+        'measured_weight': measured_weight,
+        'blend': weights,
+        'components': components,
+        'gated': (match_score or 0) < Config.PRIORITY_BONUS_MIN_MATCH,
+        'inputs': {
+            'candidate_match': match_score,
+            'opportunity': opp_score,
+            'quality': quality_score,
+            'freshness': fresh['score'],
+            'hidden_role': hidden_score,
+            'discovery': discovery_value,
+        },
+    }

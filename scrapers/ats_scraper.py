@@ -44,7 +44,33 @@ def _company_name(slug: str) -> str:
     return (slug or '').replace('-', ' ').title()
 
 
-class GreenhouseScraper(BaseScraper):
+class _BoardDiagnostics:
+    """Records the outcome of every individual board fetch.
+
+    A board whose slug has died returns HTTP 404 and contributes zero jobs.
+    Without this, that zero disappears inside a source that reports `success`,
+    so a dead employer board is indistinguishable from an employer with no
+    open roles. Five of the sixteen configured slugs were dead and unnoticed
+    for exactly this reason.
+    """
+
+    def _reset_diagnostics(self):
+        self.board_diagnostics = []
+
+    def _record_board(self, platform, slug, http_status=None, jobs=0, error=None):
+        if not hasattr(self, 'board_diagnostics'):
+            self.board_diagnostics = []
+        self.board_diagnostics.append({
+            'platform': platform,
+            'slug': slug,
+            'http_status': http_status,
+            'jobs': jobs,
+            'error': error,
+            'ok': error is None and http_status == 200,
+        })
+
+
+class GreenhouseScraper(_BoardDiagnostics, BaseScraper):
     def __init__(self, board_slug: str = None):
         super().__init__()
         self.source_name = 'greenhouse'
@@ -62,10 +88,13 @@ class GreenhouseScraper(BaseScraper):
             resp = self.safe_get(url, timeout=30)
             if resp.status_code != 200:
                 logger.warning(f"Greenhouse {slug}: HTTP {resp.status_code}")
+                self._record_board('greenhouse', slug, http_status=resp.status_code,
+                                   error=f'HTTP {resp.status_code}')
                 return []
             data = resp.json()
         except Exception as e:
             logger.warning(f"Greenhouse {slug}: {e}")
+            self._record_board('greenhouse', slug, error=str(e)[:200])
             return []
 
         jobs = []
@@ -107,14 +136,15 @@ class GreenhouseScraper(BaseScraper):
                 'job_type': 'full-time',
                 'source': 'greenhouse',
             })
-        logger.info(f"Greenhouse {slug}: {len(jobs)} DE-relevant jobs")
+        logger.info(f"Greenhouse {slug}: {len(jobs)} relevant jobs")
+        self._record_board('greenhouse', slug, http_status=200, jobs=len(jobs))
         return jobs
 
     def parse_job_listing(self, listing) -> dict:
         return listing if isinstance(listing, dict) else {}
 
 
-class LeverScraper(BaseScraper):
+class LeverScraper(_BoardDiagnostics, BaseScraper):
     def __init__(self, board_slug: str = None):
         super().__init__()
         self.source_name = 'lever'
@@ -131,12 +161,15 @@ class LeverScraper(BaseScraper):
             resp = self.safe_get(url, timeout=30)
             if resp.status_code != 200:
                 logger.warning(f"Lever {slug}: HTTP {resp.status_code}")
+                self._record_board('lever', slug, http_status=resp.status_code,
+                                   error=f'HTTP {resp.status_code}')
                 return []
             data = resp.json()
             if not isinstance(data, list):
                 data = data.get('data') or []
         except Exception as e:
             logger.warning(f"Lever {slug}: {e}")
+            self._record_board('lever', slug, error=str(e)[:200])
             return []
 
         jobs = []
@@ -174,14 +207,15 @@ class LeverScraper(BaseScraper):
                 'job_type': 'full-time',
                 'source': 'lever',
             })
-        logger.info(f"Lever {slug}: {len(jobs)} DE-relevant jobs")
+        logger.info(f"Lever {slug}: {len(jobs)} relevant jobs")
+        self._record_board('lever', slug, http_status=200, jobs=len(jobs))
         return jobs
 
     def parse_job_listing(self, listing) -> dict:
         return listing if isinstance(listing, dict) else {}
 
 
-class AshbyScraper(BaseScraper):
+class AshbyScraper(_BoardDiagnostics, BaseScraper):
     def __init__(self, board_slug: str = None):
         super().__init__()
         self.source_name = 'ashby'
@@ -198,10 +232,13 @@ class AshbyScraper(BaseScraper):
             resp = self.safe_get(url, timeout=30)
             if resp.status_code != 200:
                 logger.warning(f"Ashby {slug}: HTTP {resp.status_code}")
+                self._record_board('ashby', slug, http_status=resp.status_code,
+                                   error=f'HTTP {resp.status_code}')
                 return []
             data = resp.json()
         except Exception as e:
             logger.warning(f"Ashby {slug}: {e}")
+            self._record_board('ashby', slug, error=str(e)[:200])
             return []
 
         jobs = []
@@ -242,14 +279,15 @@ class AshbyScraper(BaseScraper):
                 'job_type': 'full-time',
                 'source': 'ashby',
             })
-        logger.info(f"Ashby {slug}: {len(jobs)} DE-relevant jobs")
+        logger.info(f"Ashby {slug}: {len(jobs)} relevant jobs")
+        self._record_board('ashby', slug, http_status=200, jobs=len(jobs))
         return jobs
 
     def parse_job_listing(self, listing) -> dict:
         return listing if isinstance(listing, dict) else {}
 
 
-class AtsBoardScraper(BaseScraper):
+class AtsBoardScraper(_BoardDiagnostics, BaseScraper):
     """Fan-out scraper that hits all Config.ATS_BOARDS."""
 
     def __init__(self):
@@ -258,12 +296,51 @@ class AtsBoardScraper(BaseScraper):
         self._gh = GreenhouseScraper()
         self._lever = LeverScraper()
         self._ashby = AshbyScraper()
+        self.board_diagnostics = []
+
+    def health_summary(self):
+        """Per-board health for this run, for the Scraper / Insights pages.
+
+        Returns counts plus the specific boards that failed, so "the ATS source
+        found little" can always be traced to which employer board broke.
+        """
+        diags = list(self.board_diagnostics or [])
+        failed = [d for d in diags if not d['ok']]
+        empty = [d for d in diags if d['ok'] and not d['jobs']]
+        return {
+            'boards_total': len(diags),
+            'boards_ok': len(diags) - len(failed),
+            'boards_failed': len(failed),
+            'boards_empty': len(empty),
+            'failures': failed,
+            'empty': empty,
+        }
+
+    def failure_message(self):
+        """One-line explanation of unreachable boards, or None."""
+        summary = self.health_summary()
+        if not summary['failures']:
+            return None
+        names = ', '.join(
+            f"{d['platform']}/{d['slug']} ({d['error']})"
+            for d in summary['failures'][:5]
+        )
+        extra = '' if len(summary['failures']) <= 5 else f" +{len(summary['failures']) - 5} more"
+        return (
+            f"{summary['boards_failed']} of {summary['boards_total']} "
+            f"employer boards unreachable: {names}{extra}"
+        )
 
     def search_jobs(self, keyword: str = None, location: str = None, page: int = 1) -> list:
         from config.settings import Config
         boards = getattr(Config, 'ATS_BOARDS', []) or []
         all_jobs: List[dict] = []
         seen = set()
+        # Diagnostics are per-run, so a board fixed between runs stops being
+        # reported as broken.
+        self._gh._reset_diagnostics()
+        self._lever._reset_diagnostics()
+        self._ashby._reset_diagnostics()
         for board in boards:
             platform = (board.get('platform') or '').lower()
             slug = board.get('slug')
@@ -287,6 +364,11 @@ class AtsBoardScraper(BaseScraper):
                 if not j.get('location') and board.get('hint'):
                     j['location'] = board['hint']
                 all_jobs.append(j)
+        self.board_diagnostics = (
+            self._gh.board_diagnostics
+            + self._lever.board_diagnostics
+            + self._ashby.board_diagnostics
+        )
         return all_jobs
 
     def scrape(self, keywords: list = None, locations: list = None) -> list:

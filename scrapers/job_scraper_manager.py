@@ -726,6 +726,21 @@ class JobScraperManager:
         
         completed_at = datetime.now(timezone.utc)
         rejected_total = sum(rejected.values())
+
+        # A fan-out source (ats) can partially fail: some employer boards are
+        # reachable and others are dead slugs. That has to be reported even
+        # when the run as a whole succeeded, otherwise a 404 board silently
+        # contributes zero inside a `success`.
+        board_message = None
+        board_health = None
+        scraper_obj = self.scrapers.get(source)
+        if hasattr(scraper_obj, 'failure_message'):
+            try:
+                board_message = scraper_obj.failure_message()
+                board_health = scraper_obj.health_summary()
+            except Exception:
+                board_message = None
+
         if errors:
             run_status = source_health.STATUS_FAILED
             message = errors[0][:200]
@@ -733,10 +748,10 @@ class JobScraperManager:
             # Ran cleanly and the board genuinely had nothing for us. That is a
             # real answer, distinct from "disabled" and from "failed".
             run_status = source_health.STATUS_EMPTY
-            message = 'Source returned no listings'
+            message = board_message or 'Source returned no listings'
         else:
             run_status = source_health.STATUS_SUCCESS
-            message = None
+            message = board_message
 
         logger.info(
             'SOURCE COMPLETE %s status=%s discovered=%s accepted=%s new=%s '
@@ -762,7 +777,8 @@ class JobScraperManager:
             'started_at': started_at.isoformat(),
             'completed_at': completed_at.isoformat(),
             'duration_seconds': round((completed_at - started_at).total_seconds(), 1),
-            'errors': errors
+            'errors': errors,
+            'board_health': board_health,
         }
 
     def _create_job_from_data(self, job_data: dict, source: str) -> Job:
@@ -1186,8 +1202,10 @@ class JobScraperManager:
         # in, so recompute the derived freshness columns for the whole table
         # rather than only for the rows this run touched.
         try:
+            from services.lifecycle import refresh_lifecycle
             from services.maintenance import refresh_freshness
             results['freshness'] = refresh_freshness(self.db_session)
+            results['lifecycle'] = refresh_lifecycle(self.db_session, Job)
         except Exception:
             logger.exception('Post-scrape freshness refresh failed')
 

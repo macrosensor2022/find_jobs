@@ -106,6 +106,7 @@
                     <div>
                         <h2 class="briefing-greeting" id="briefingGreeting">Good morning</h2>
                         <p class="briefing-sub" id="briefingSub">Loading your briefing…</p>
+                        <p class="briefing-note" id="briefingConfidence" hidden></p>
                     </div>
                     <div class="briefing-actions">
                         <button class="btn btn-ghost" id="verifyTopBtn" title="Check that the top apply links are still live">
@@ -124,6 +125,17 @@
                 <!-- V3 — Industry + contact intelligence for the Today view -->
                 <div class="v3-grid" id="v3TodayGrid"></div>
 
+                <!-- Phase 5 — freshness scope, career-family nav, priority sections.
+                     Defaults to NEW + RECENT active postings; the rest of the pool
+                     stays reachable from here and from the Jobs filters. -->
+                <div class="dash-scopebar" id="dashScopeBar"></div>
+                <nav class="family-nav" id="familyNav" aria-label="Career families"></nav>
+                <div class="dash-sections" id="dashSections">
+                    <div class="loading"><i class="fas fa-spinner fa-spin"></i> Loading…</div>
+                </div>
+
+                <details class="legacy-top-jobs">
+                <summary><i class="fas fa-list-ol"></i> All top matches (flat ranking)</summary>
                 <div class="section-header">
                     <h3><i class="fas fa-fire"></i> Top jobs to apply today</h3>
                     <div class="section-actions">
@@ -142,6 +154,7 @@
                 <div class="smart-job-list" id="todayJobsList">
                     <div class="loading"><i class="fas fa-spinner fa-spin"></i> Loading…</div>
                 </div>
+                </details>
 
                 <div class="section-header">
                     <h3><i class="fas fa-bell"></i> Needs attention</h3>
@@ -383,11 +396,54 @@
                             <option value="unknown">⚪ Unknown</option>
                             <option value="red">🔴 Blocked</option>
                         </select>
+                        <!-- Phase 5 §7 filters. Family / industry / location
+                             options are populated from /api/config/careers so
+                             they cannot drift from the classifier taxonomy. -->
+                        <select id="careerFamilyFilter" class="filter-select">
+                            <option value="">All career families</option>
+                        </select>
+                        <select id="industryFilter" class="filter-select">
+                            <option value="">All industries</option>
+                        </select>
+                        <select id="remoteFilter" class="filter-select">
+                            <option value="">Remote: any</option>
+                            <option value="remote">Remote</option>
+                            <option value="hybrid">Hybrid</option>
+                            <option value="onsite">Onsite</option>
+                        </select>
+                        <select id="priorityFilter" class="filter-select">
+                            <option value="">All priorities</option>
+                            <option value="APPLY NOW">Apply now</option>
+                            <option value="HIGH PRIORITY">High priority</option>
+                            <option value="REVIEW">Review</option>
+                            <option value="LOW PRIORITY">Low priority</option>
+                            <option value="SKIP">Skip</option>
+                        </select>
+                        <select id="freshnessCategoryFilter" class="filter-select">
+                            <option value="NEW,RECENT" selected>Fresh (New + Recent)</option>
+                            <option value="">Any age</option>
+                            <option value="NEW">New (0-7d)</option>
+                            <option value="RECENT">Recent (8-14d)</option>
+                            <option value="AGING">Aging (15-30d)</option>
+                            <option value="STALE">Stale (30d+)</option>
+                            <option value="UNKNOWN">Posting date unknown</option>
+                        </select>
+                        <select id="confidenceFilter" class="filter-select">
+                            <option value="">Any confidence</option>
+                            <option value="assessed">Assessed only</option>
+                            <option value="provisional">Provisional only</option>
+                        </select>
+                        <select id="lifecycleFilter" class="filter-select">
+                            <option value="">Active (default)</option>
+                            <option value="ACTIVE">Active — link verified</option>
+                            <option value="NEEDS_VERIFICATION">Needs verification</option>
+                            <option value="CLOSED">Closed (history)</option>
+                            <option value="STALE">Stale (history)</option>
+                        </select>
                         <select id="roleTierFilter" class="filter-select">
                             <option value="">All role tiers</option>
-                            <option value="1">Tier 1 (Analytics / BI / DQ)</option>
-                            <option value="2">Tier 2 (Data Engineer)</option>
-                            <option value="3">Tier 3 (DS / ML)</option>
+                            <option value="1">Tier 1 (direct evidence)</option>
+                            <option value="2">Tier 2 (adjacent evidence)</option>
                         </select>
                         <select id="minMatchFilter" class="filter-select">
                             <option value="">Any match</option>
@@ -404,6 +460,18 @@
                         <label class="checkbox-label">
                             <input type="checkbox" id="applyVerifiedFilter">
                             <span>Verified apply URL only</span>
+                        </label>
+                        <label class="checkbox-label">
+                            <input type="checkbox" id="fullTimeOnlyFilter" checked>
+                            <span>Full-time only</span>
+                        </label>
+                        <label class="checkbox-label">
+                            <input type="checkbox" id="hiddenGemsFilter">
+                            <span>💎 Hidden gems only</span>
+                        </label>
+                        <label class="checkbox-label">
+                            <input type="checkbox" id="underRadarFilter">
+                            <span>Underrated industries only</span>
                         </label>
                     </div>
                     <button class="btn btn-secondary" id="clearFilters">

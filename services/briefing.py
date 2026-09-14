@@ -8,6 +8,7 @@ unknown rather than filled in.
 from datetime import datetime, timedelta, timezone
 
 from config.settings import Config
+from services import lifecycle, priority, role_family
 
 
 def _utcnow():
@@ -34,7 +35,7 @@ def posting_age_cutoff(days, now=None):
     return (now or _utcnow()) - timedelta(days=days)
 
 
-def realistic_filters(Job, max_age_days=None, now=None):
+def realistic_filters(Job, max_age_days=None, now=None, families=None):
     """The single definition of "a job I should realistically apply to".
 
     Returned as a list of SQLAlchemy conditions so both the briefing and the
@@ -49,7 +50,18 @@ def realistic_filters(Job, max_age_days=None, now=None):
     """
     max_age_days = max_age_days or Config.MAX_JOB_AGE_DAYS
     cutoff = posting_age_cutoff(max_age_days, now=now)
-    return [
+
+    # Career-family inclusion (§26). Defaults to every enabled family, so the
+    # gate is a user preference rather than a hard-coded lane. `role_tier` is
+    # still required to be non-NULL below — that means "the classifier could
+    # place this in a target family at all", which is now true for all seven
+    # families rather than only the data ones.
+    selected = families if families is not None else getattr(
+        Config, 'ENABLED_CAREER_FAMILIES', None
+    )
+    family_values = role_family.expand_family_values(selected)
+
+    conditions = [
         (Job.exp_hard_drop.is_(False)) | (Job.exp_hard_drop.is_(None)),
         (Job.location_blocked.is_(False)) | (Job.location_blocked.is_(None)),
         (Job.role_blocked.is_(False)) | (Job.role_blocked.is_(None)),
@@ -60,7 +72,22 @@ def realistic_filters(Job, max_age_days=None, now=None):
         # Prefer classified target-lane roles over mis-tagged SWE/growth titles
         Job.role_tier.isnot(None),
         (Job.date_posted.is_(None)) | (Job.date_posted >= cutoff),
+        # Retention: postings we have positive evidence are gone (CLOSED) and
+        # postings past the age policy (STALE) are kept in the database but
+        # stay out of the default views. NULL passes so a row that has not
+        # been through a lifecycle refresh yet is not silently dropped — the
+        # date_posted condition above still bounds its age.
+        (Job.lifecycle_status.is_(None))
+        | (Job.lifecycle_status.notin_(lifecycle.HIDDEN_BY_DEFAULT)),
     ]
+    if family_values:
+        # NULL passes: a row scored before the family taxonomy existed is
+        # bounded by the tier and age conditions already and should not vanish
+        # from the dashboard until it is rescored.
+        conditions.append(
+            (Job.role_family.is_(None)) | (Job.role_family.in_(family_values))
+        )
+    return conditions
 
 
 def why_hidden(job, Job=None):
@@ -154,9 +181,13 @@ def top_jobs(Job, limit=None, min_score=None, realistic=True, prefer_fresh=True)
     if min_score:
         query = query.filter(Job.candidate_match_score >= min_score)
 
-    # Morning briefing focuses on Tier 1–2 (analytics/DE/BI). Tier 3 ML/AI
-    # research roles are stretch and were drowning out fresher target-lane jobs.
-    max_tier = getattr(Config, 'BRIEFING_MAX_ROLE_TIER', 2)
+    # Tier now expresses how much direct evidence the profile has for a
+    # family (1 = DE/BI/Database, 2 = SWE/AI/ML/Cloud), not which lane is
+    # allowed. Under the pre-V2 data-only tiers this cap sat at 2 and silently
+    # excluded every AI/ML role from the briefing, because those were the only
+    # tier-3 entries. Which families appear is a user preference now, applied
+    # by `realistic_filters`.
+    max_tier = getattr(Config, 'BRIEFING_MAX_ROLE_TIER', 3)
     if prefer_fresh and max_tier:
         query = query.filter(Job.role_tier <= max_tier)
 
@@ -284,7 +315,7 @@ def build_briefing(models, db=None, profile=None, limit=None, realistic=True):
     fresh = base.filter(Job.date_posted >= day_ago).count()
     today_eligible = base.filter(
         Job.role_tier.isnot(None),
-        Job.role_tier <= getattr(Config, 'BRIEFING_MAX_ROLE_TIER', 2),
+        Job.role_tier <= getattr(Config, 'BRIEFING_MAX_ROLE_TIER', 3),
         (Job.date_posted.is_(None))
         | (Job.date_posted >= posting_age_cutoff(Config.TODAY_MAX_AGE_DAYS, now=now)),
     ).count()
@@ -324,11 +355,41 @@ def build_briefing(models, db=None, profile=None, limit=None, realistic=True):
 
     # "5 APPLY NOW / 4 APPLY / 3 WATCH" for the Today header, counted over the
     # same pool Today ranks from.
-    recommendation_counts = {'APPLY NOW': 0, 'APPLY': 0, 'WATCH': 0, 'SKIP': 0}
+    # Five bands (§17). Stored pre-V2 values ('APPLY'/'WATCH') are resolved
+    # through `canonical_action` so they land in the right bucket instead of
+    # being silently dropped from the counts.
+    recommendation_counts = {action: 0 for action in priority.ACTIONS}
     for job in jobs:
-        action = (job.application_recommendation or 'WATCH').upper()
+        action = priority.canonical_action(job.application_recommendation)
+        if action is None:
+            action = priority.REC_REVIEW
         if action in recommendation_counts:
             recommendation_counts[action] += 1
+
+    # How much of the applyable pool could not be assessed, and why. The two
+    # negative bands stay empty while this is high — a posting we could not
+    # read is floored to REVIEW rather than labelled SKIP, so the counts need
+    # to say so instead of leaving the user wondering.
+    provisional_total = (
+        applyable_query(Job, realistic=realistic)
+        .filter(Job.match_measured_weight.isnot(None))
+        .filter(Job.match_measured_weight < Config.PRIORITY_CONFIDENCE_MIN_WEIGHT)
+        .count()
+    )
+    assessable_total = (
+        applyable_query(Job, realistic=realistic)
+        .filter(Job.match_measured_weight >= Config.PRIORITY_CONFIDENCE_MIN_WEIGHT)
+        .count()
+    )
+    scoring_confidence = {
+        'provisional': provisional_total,
+        'assessable': assessable_total,
+        'reason': (
+            'Scored provisionally: the posting text was not available, so '
+            'requirements could not be checked. These stay in Review rather '
+            'than being rated a poor fit.'
+        ) if provisional_total else None,
+    }
 
     # V3 — Today Command Center sections (industry radar, under-the-radar,
     # companies hiring, contact these people).
@@ -358,6 +419,7 @@ def build_briefing(models, db=None, profile=None, limit=None, realistic=True):
             'today_eligible': today_eligible,
         },
         'recommendation_counts': recommendation_counts,
+        'scoring_confidence': scoring_confidence,
         'thresholds': {
             'strong': Config.STRONG_MATCH_MIN,
             'excellent': Config.EXCELLENT_MATCH_MIN,

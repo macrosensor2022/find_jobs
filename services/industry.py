@@ -11,22 +11,75 @@ legitimate evidence exists and otherwise reported as UNKNOWN.
 """
 
 from config.settings import Config
-from services.text_utils import clean_html
+from config.industries import NEGATIVE_COMPANY_CONTEXTS, NEGATIVE_CONTEXTS
+from services.text_utils import clean_html, word_present
 
 
 def _industries():
-    """All known industry labels (core + under-the-radar)."""
-    seen = set(Config.CORE_INDUSTRIES)
-    seen.update(Config.UNDER_THE_RADAR_INDUSTRIES)
-    return list(seen)
+    """All known industries, most specific first.
+
+    This used to build a ``set`` and return ``list(seen)``, so the iteration
+    order was hash-derived and effectively arbitrary — which meant the "first
+    match wins" rule below picked a different industry depending on set
+    ordering. ``Config.INDUSTRY_MATCH_ORDER`` makes it deterministic and puts
+    the specific sectors ahead of the generic ones, so "medical device
+    software" classifies as Medical Devices rather than Technology.
+    """
+    order = getattr(Config, 'INDUSTRY_MATCH_ORDER', None)
+    if order:
+        return list(order)
+    return list(Config.CORE_INDUSTRIES) + list(Config.UNDER_THE_RADAR_INDUSTRIES)
+
+
+def _strip_negative_contexts(text, phrases):
+    """Blank out phrases in which a signal does not mean its industry."""
+    for phrase in phrases:
+        if phrase in text:
+            text = text.replace(phrase, ' ')
+    return text
+
+
+def signal_present(sig, text, negatives=None):
+    """Is ``sig`` real evidence in ``text``?
+
+    Two layers of protection, both driven by false positives found in the
+    stored pool:
+
+    1. **Word boundaries** — ``word_present`` stops a signal matching inside
+       another word ("ore" in "m*ore*", "before", "st*ore*").
+    2. **Negative contexts** — a signal that is a real word can still appear
+       in an unrelated phrase. "data mining" is not the mining industry;
+       "bank partnerships" in a benefits list is not banking. Those phrases
+       are blanked first, so a posting that mentions the signal *only* in a
+       negative context yields no evidence and falls through — to the next
+       industry, or to UNKNOWN, which is what we prefer over a label we
+       cannot support.
+    """
+    negatives = (NEGATIVE_CONTEXTS.get(sig) if negatives is None
+                 else negatives)
+    if negatives:
+        text = _strip_negative_contexts(text, negatives)
+    return word_present(sig, text)
 
 
 def _matched_signal(title, description):
-    """Find which industry + signal phrase matched the posting text."""
+    """Find which industry + signal phrase matched the posting text.
+
+    Matching is token/phrase aware. Plain ``sig in text`` matched short
+    signals inside unrelated words and mislabelled 242 of 809 stored jobs
+    (30%): ``ore`` matched "m**ore**", "c**ore**", "bef**ore**" and
+    "st**ore**", putting 79 postings — Deloitte, TikTok, Yum! Brands — in
+    *Mining / Materials*; ``ami`` matched "f**ami**ly" and ``oem`` matched
+    "p**oem**".
+
+    The dashboard displays the industry, so a wrong label is a claim the data
+    does not support. Same fix and same helper as
+    ``role_family._signal_hits``.
+    """
     text = f'{clean_html(title or "")} {clean_html(description or "")}'.lower()
     for industry in _industries():
         for sig in Config.INDUSTRY_SIGNALS.get(industry, []) or []:
-            if sig in text:
+            if signal_present(sig, text):
                 return industry, sig
     return None, None
 
@@ -52,7 +105,9 @@ def classify_industry(title='', description='', company='', source='',
         company_l = (company or '').lower()
         for industry in _industries():
             kw = next(
-                (k for k in _COMPANY_KEYWORDS.get(industry, []) if k in company_l),
+                (k for k in _COMPANY_KEYWORDS.get(industry, [])
+                 if signal_present(k, company_l,
+                                   NEGATIVE_COMPANY_CONTEXTS.get(k, []))),
                 None,
             )
             if kw:
@@ -96,24 +151,10 @@ def classify_industry(title='', description='', company='', source='',
     }
 
 
-_COMPANY_KEYWORDS = {
-    'FINANCE': ['bank', 'capital', 'financial', 'fidelity', 'jpmorgan', 'goldman',
-                'investment', 'wells fargo', 'bofa'],
-    'HEALTHCARE': ['health', 'hospital', 'clinic', 'pharma', 'biogen', 'pfizer',
-                   'unitedhealth', 'optum', 'aetna'],
-    'TECHNOLOGY': ['software', 'cloud', 'data', 'digital', 'datadog', 'snowflake',
-                   'databricks', 'amazon', 'microsoft', 'google', 'oracle'],
-    'INSURANCE': ['insurance', 'liberty mutual', 'nationwide', 'allstate',
-                  'progressive'],
-    'CONSULTING': ['consulting', 'deloitte', 'accenture', 'mckinsey', 'kpmg',
-                   'pwc', 'ey', 'bain'],
-    'MANUFACTURING': ['manufactur', 'industrial', 'automotive', 'bosch',
-                      'tesla', 'caterpillar'],
-    'ENERGY': ['energy', 'exelon', 'edison', 'duke energy', 'solar', 'schneider',
-               'shell', 'chevron'],
-    'RETAIL': ['retail', 'ecommerce', 'walmart', 'shopify'],
-    'FOOD': ['food', 'kroger', 'pepsi', 'nestle', 'general mills'],
-}
+# Company-name keywords live with the rest of the taxonomy in
+# config/industries.py, so there is one table to maintain rather than two that
+# can drift apart.
+_COMPANY_KEYWORDS = Config.INDUSTRY_COMPANY_KEYWORDS
 
 
 def industry_opportunity(db, Job, industry, days=30, limit=100):
@@ -249,4 +290,4 @@ def _opportunity_level(score):
         return 'HIGH'
     if score >= 45:
         return 'MEDIUM'
-    return 'LOW'
+    return 'LOW'

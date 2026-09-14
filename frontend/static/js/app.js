@@ -387,6 +387,7 @@ async function loadToday() {
         state.briefing = data;
         renderBriefing(data);
         renderSmartJobList('todayJobsList', data.top_jobs);
+        loadDashboardSections();
         loadAttention();
         updateNavBadges(data.counts);
     } catch (err) {
@@ -396,6 +397,137 @@ async function loadToday() {
             loadToday,
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 dashboard: freshness scope, career-family nav, priority sections
+// ---------------------------------------------------------------------------
+// Scope state lives here so the family nav and the scope bar stay in sync
+// without a round trip through the URL.
+const dashState = { families: [], categories: ['NEW', 'RECENT'] };
+
+async function loadDashboardSections() {
+    const container = document.getElementById('dashSections');
+    if (!container) return;
+    const params = new URLSearchParams();
+    if (dashState.categories.length) {
+        params.set('freshness_category', dashState.categories.join(','));
+    }
+    if (dashState.families.length) {
+        params.set('career_family', dashState.families.join(','));
+    }
+    showLoading('dashSections', 'Building your dashboard…');
+    try {
+        const data = await fetchAPI(`/dashboard?${params.toString()}`);
+        state.dashboard = data;
+        renderScopeBar(data);
+        renderFamilyNav(data);
+        renderDashSections(data);
+    } catch (err) {
+        showLoadError('dashSections',
+            `Could not load the dashboard: ${err.message || 'unknown error'}`,
+            loadDashboardSections);
+    }
+}
+
+// §8 — say what the default view is scoped to, and how much sits outside it,
+// rather than silently hiding the rest of the pool.
+function renderScopeBar(data) {
+    const bar = document.getElementById('dashScopeBar');
+    if (!bar) return;
+    const scope = data.scope || {};
+    const chips = (data.freshness || []).map(f => {
+        const on = dashState.categories.includes(f.category);
+        return `<button class="scope-chip${on ? ' on' : ''}"
+                        data-scope-category="${escapeAttr(f.category)}"
+                        title="${escapeAttr(f.detail)}">
+            ${escapeHtml(f.label)} <span class="scope-n">${f.count}</span></button>`;
+    }).join('');
+    const life = (data.lifecycle || [])
+        .filter(l => l.hidden_by_default && l.count)
+        .map(l => `${l.count} ${l.label.toLowerCase()}`)
+        .join(' · ');
+    bar.innerHTML = `
+        <div class="scope-line">
+            <span class="scope-label"><i class="fas fa-filter"></i> Showing</span>
+            ${chips}
+            <span class="scope-note">${escapeHtml(scope.note || '')}</span>
+        </div>
+        <div class="scope-sub">
+            ${data.summary
+                ? `<span title="Assessed: the full posting was read">${data.summary.assessed} assessed</span>
+                   · <span title="Provisional: the posting text was not available, so fit could not be checked">${data.summary.provisional} provisional</span>`
+                : ''}
+            ${life ? ` · <span class="scope-history" title="${escapeAttr(
+                'Kept out of the active dashboard. Reachable from the Jobs page '
+                + 'lifecycle filter.')}">excluded from active: ${escapeHtml(life)}</span>` : ''}
+        </div>`;
+    bar.querySelectorAll('[data-scope-category]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const cat = btn.dataset.scopeCategory;
+            const at = dashState.categories.indexOf(cat);
+            if (at >= 0) dashState.categories.splice(at, 1);
+            else dashState.categories.push(cat);
+            loadDashboardSections();
+        });
+    });
+}
+
+// §1 — all seven families are always listed, even at zero, so the nav does
+// not silently shrink when a lane has nothing today.
+function renderFamilyNav(data) {
+    const nav = document.getElementById('familyNav');
+    if (!nav) return;
+    const all = !dashState.families.length;
+    const buttons = (data.families || []).map(f => {
+        const on = dashState.families.includes(f.key);
+        return `<button class="fam-btn${on ? ' on' : ''}${f.count ? '' : ' empty'}"
+                        data-family="${escapeAttr(f.key)}"
+                        title="${escapeAttr(`${f.label} — ${f.count} in scope, ${f.new_count} new`)}">
+            ${escapeHtml(f.label)}
+            <span class="fam-n">${f.count}</span>
+            ${f.new_count ? `<span class="fam-new">+${f.new_count} new</span>` : ''}
+        </button>`;
+    }).join('');
+    nav.innerHTML = `
+        <button class="fam-btn${all ? ' on' : ''}" data-family="">
+            All families <span class="fam-n">${(data.scope || {}).total_in_scope ?? 0}</span>
+        </button>${buttons}`;
+    nav.querySelectorAll('[data-family]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const key = btn.dataset.family;
+            if (!key) dashState.families = [];
+            else {
+                const at = dashState.families.indexOf(key);
+                if (at >= 0) dashState.families.splice(at, 1);
+                else dashState.families.push(key);
+            }
+            loadDashboardSections();
+        });
+    });
+}
+
+// §2 — priority-first sections, strongest first. An empty section states why
+// it is empty instead of vanishing.
+function renderDashSections(data) {
+    const container = document.getElementById('dashSections');
+    if (!container) return;
+    container.innerHTML = (data.sections || []).map(section => `
+        <section class="dash-section" data-section="${escapeAttr(section.key)}">
+            <div class="section-header">
+                <h3><i class="fas fa-${escapeAttr(section.icon)}"></i>
+                    ${escapeHtml(section.title)}
+                    <span class="section-count">${section.count}</span></h3>
+                <p class="section-detail">${escapeHtml(section.detail)}</p>
+            </div>
+            <div class="smart-job-list" id="dashList-${escapeAttr(section.key)}">
+                ${section.count ? '' : `<p class="empty-state">${escapeHtml(section.empty_message)}</p>`}
+            </div>
+        </section>`).join('');
+    (data.sections || []).forEach(section => {
+        if (!section.count) return;
+        renderSmartJobList(`dashList-${section.key}`, section.jobs);
+    });
 }
 
 function renderBriefing(data) {
@@ -414,8 +546,10 @@ function renderBriefing(data) {
     const recLine = shown
         ? [
             recs['APPLY NOW'] ? `${recs['APPLY NOW']} apply now` : null,
-            recs['APPLY'] ? `${recs['APPLY']} apply` : null,
-            recs['WATCH'] ? `${recs['WATCH']} watch` : null,
+            recs['HIGH PRIORITY'] ? `${recs['HIGH PRIORITY']} high priority` : null,
+            recs['REVIEW'] ? `${recs['REVIEW']} to review` : null,
+            recs['LOW PRIORITY'] ? `${recs['LOW PRIORITY']} low priority` : null,
+            recs['SKIP'] ? `${recs['SKIP']} skip` : null,
           ].filter(Boolean).join(' · ')
         : '';
     document.getElementById('briefingSub').textContent =
@@ -427,6 +561,23 @@ function renderBriefing(data) {
                 : `${shown} to look at first${recLine ? ` — ${recLine}` : ''}. `
                   + `${c.today_eligible ?? c.applyable_total} posted within `
                   + `${maxAge} days match your target roles.`;
+
+    // Why Low priority / Skip can be empty: a posting whose text we could not
+    // read is floored to Review rather than rated a poor fit. Saying so beats
+    // leaving the user to wonder where two of the five bands went.
+    const conf = data.scoring_confidence || {};
+    const confNote = document.getElementById('briefingConfidence');
+    if (confNote) {
+        if (conf.provisional) {
+            confNote.textContent =
+                `${conf.provisional} of ${conf.provisional + (conf.assessable || 0)} `
+                + `scored provisionally — the posting text was not available, so they `
+                + `stay in Review rather than being rated a poor fit.`;
+            confNote.hidden = false;
+        } else {
+            confNote.hidden = true;
+        }
+    }
 
     const tiles = [
         { label: 'New since yesterday', value: c.new_today, icon: 'fa-clock', tone: 'blue' },
@@ -666,11 +817,19 @@ function discoveryChip(job) {
 }
 
 // Recommendation badge for the Phase 2 priority engine.
+// Five bands as of V2 §17. 'APPLY' and 'WATCH' are the pre-V2 names, kept
+// here because a job scored before the rename still has them stored; the API
+// resolves them via priority.canonical_action, and these entries are the
+// belt-and-braces so the badge can never render "Unknown" for a scored job.
 const RECOMMENDATION_UI = {
     'APPLY NOW': { icon: '🚀', tone: 'apply-now', label: 'Apply now' },
-    'APPLY': { icon: '✅', tone: 'apply', label: 'Apply this week' },
-    'WATCH': { icon: '👀', tone: 'watch', label: 'Watch' },
+    'HIGH PRIORITY': { icon: '✅', tone: 'apply', label: 'High priority' },
+    'REVIEW': { icon: '👀', tone: 'watch', label: 'Review' },
+    'LOW PRIORITY': { icon: '🔽', tone: 'low', label: 'Low priority' },
     'SKIP': { icon: '⛔', tone: 'skip', label: 'Skip' },
+    // Legacy stored values
+    'APPLY': { icon: '✅', tone: 'apply', label: 'High priority' },
+    'WATCH': { icon: '👀', tone: 'watch', label: 'Review' },
     default: { icon: '❔', tone: 'muted', label: 'Unknown' },
 };
 
@@ -733,7 +892,7 @@ function renderSmartJobList(containerId, jobs) {
 }
 
 function recommendationBadge(job) {
-    const rec = RECOMMENDATION_UI[job.application_recommendation] || RECOMMENDATION_UI.default;
+    const rec = RECOMMENDATION_UI[canonicalRecommendation(job)] || RECOMMENDATION_UI.default;
     const priority = job.application_priority_score;
     return `<span class="rec-badge ${rec.tone}" title="Application priority ${priority ?? '—'}">
         ${rec.icon} ${rec.label}${priority != null ? ` · ${priority}` : ''}</span>`;
@@ -755,6 +914,136 @@ function skillMatrixBlock(matrix) {
     </div>`;
 }
 
+// §11 freshness display categories. Coarser than FRESHNESS_UI above, which
+// mirrors the finer scoring buckets — both come from the same posting date and
+// neither is ever invented.
+const FRESHNESS_CATEGORY_UI = {
+    NEW: { icon: '🟢', label: 'New', tone: 'new', detail: 'Posted in the last 7 days' },
+    RECENT: { icon: '🟡', label: 'Recent', tone: 'recent', detail: 'Posted 8-14 days ago' },
+    AGING: { icon: '🟠', label: 'Aging', tone: 'aging', detail: 'Posted 15-30 days ago' },
+    STALE: { icon: '🔴', label: 'Stale', tone: 'stale', detail: 'Posted more than 30 days ago' },
+    UNKNOWN: { icon: '❔', label: 'Date unknown', tone: 'unknown',
+               detail: 'The source did not publish a posting date' },
+};
+
+const LIFECYCLE_UI = {
+    ACTIVE: { icon: 'fa-circle-check', tone: 'ok', label: 'Active' },
+    NEEDS_VERIFICATION: { icon: 'fa-circle-question', tone: 'warn', label: 'Needs verification' },
+    CLOSED: { icon: 'fa-circle-xmark', tone: 'bad', label: 'Closed' },
+    STALE: { icon: 'fa-hourglass-end', tone: 'muted', label: 'Stale' },
+};
+
+// §3 — the coarse posting-age band, always alongside the exact age so the
+// label is falsifiable.
+function freshnessCategoryChip(job) {
+    const key = job.freshness_category || 'UNKNOWN';
+    const ui = FRESHNESS_CATEGORY_UI[key] || FRESHNESS_CATEGORY_UI.UNKNOWN;
+    const age = job.posted_date_known ? job.posted_age_text : null;
+    const title = job.posted_date_known
+        ? `${ui.detail} · from the source posting date`
+        : ui.detail;
+    return `<span class="fresh-chip fresh-${ui.tone}" title="${escapeAttr(title)}">
+        ${ui.icon} ${ui.label}${age ? ` · ${escapeHtml(age)}` : ''}</span>`;
+}
+
+// §4 — a provisional job must never look like an assessed one. `match_is_provisional`
+// comes from `match_measured_weight`: the share of the match weight that rested
+// on something we could actually read.
+function provisionalChip(job) {
+    if (job.match_is_provisional === true) {
+        const pct = job.match_measured_weight != null
+            ? ` (${Math.round(job.match_measured_weight * 100)}% of criteria checked)` : '';
+        return `<span class="prov-chip prov-yes" title="${escapeAttr(
+            'The posting text was not available, so requirements, skills and '
+            + 'seniority could not be checked' + pct
+            + '. Held at Review rather than rated a fit.')}">
+            <i class="fas fa-triangle-exclamation"></i> Provisional — awaiting evidence</span>`;
+    }
+    if (job.match_is_provisional === false) {
+        return `<span class="prov-chip prov-no" title="${escapeAttr(
+            'The full posting was read, so the match score reflects its actual '
+            + 'requirements')}"><i class="fas fa-circle-check"></i> Assessed</span>`;
+    }
+    return `<span class="prov-chip prov-unknown" title="${escapeAttr(
+        'This job has not been re-scored since match confidence was introduced')}"
+        ><i class="fas fa-circle-question"></i> Confidence unknown</span>`;
+}
+
+function lifecycleChip(job) {
+    const key = job.lifecycle_status;
+    if (!key) return '';
+    const ui = LIFECYCLE_UI[key] || { icon: 'fa-circle', tone: 'muted', label: key };
+    return `<span class="life-chip life-${ui.tone}" title="${escapeAttr(
+        job.lifecycle_reason || ui.label)}"><i class="fas ${ui.icon}"></i> ${escapeHtml(ui.label)}</span>`;
+}
+
+// §5 — Hidden Role and Discovery, shown only where they carry a signal.
+function hiddenRoleChip(job) {
+    if (!job.hidden_role_score) return '';
+    return `<span class="gem-chip" title="${escapeAttr(
+        job.hidden_role_reason
+        || 'A role an obvious-title search would likely have missed')}"
+        >💎 Hidden role ${job.hidden_role_score}</span>`;
+}
+
+function discoveryChipScore(job) {
+    if (job.discovery_score == null) return '';
+    const reasons = (job.discovery_breakdown && job.discovery_breakdown.reasons) || [];
+    return `<span class="disc-chip" title="${escapeAttr(
+        reasons.length ? reasons.join(' · ')
+            : 'How hard this posting is to find. Not a measure of fit.')}"
+        ><i class="fas fa-binoculars"></i> Discovery ${job.discovery_score}</span>`;
+}
+
+function familyChip(job) {
+    const label = job.role_family_label;
+    if (!label) return '';
+    const secondary = job.role_family_secondary_label
+        ? ` + ${escapeHtml(job.role_family_secondary_label)}` : '';
+    return `<span class="fam-chip" title="Career family">
+        <i class="fas fa-layer-group"></i> ${escapeHtml(label)}${secondary}</span>`;
+}
+
+function industryChip(job) {
+    if (!job.industry_label || job.industry === 'UNKNOWN') return '';
+    const radar = job.under_the_radar
+        ? ` <em title="${escapeAttr(
+            'Outside the high-volume tech sectors most searches cover. '
+            + 'This is about search habits, not competition.')}">· underrated</em>`
+        : '';
+    return `<span class="ind-chip"><i class="fas fa-industry"></i> ${escapeHtml(job.industry_label)}${radar}</span>`;
+}
+
+// §5 — "why it is recommended", taken from the stored priority breakdown so
+// the sentence is always derived from the actual score components.
+function whyRecommended(job) {
+    const rec = canonicalRecommendation(job);
+    const parts = [];
+    const fresh = FRESHNESS_CATEGORY_UI[job.freshness_category || 'UNKNOWN'];
+    if (job.candidate_match_score != null) {
+        parts.push(`${job.candidate_match_score}% candidate match`);
+    }
+    if (job.opportunity_score != null) parts.push(`opportunity ${job.opportunity_score}`);
+    if (job.freshness_category && job.freshness_category !== 'UNKNOWN') {
+        parts.push(fresh.label.toLowerCase());
+    }
+    if (job.hidden_role_score) parts.push('hidden role');
+    if (job.match_is_provisional === true) parts.push('not yet verifiable');
+    if (!parts.length) return '';
+    const label = (RECOMMENDATION_UI[rec] || RECOMMENDATION_UI.default).label;
+    return `<div class="why-rec" title="${escapeAttr(
+        'Derived from the stored score components, not a separate claim')}">
+        <strong>${escapeHtml(label)}</strong> — ${escapeHtml(parts.join(' · '))}</div>`;
+}
+
+// Resolve pre-V2 stored band names for display. The API already sends the
+// canonical value; this is the belt-and-braces.
+function canonicalRecommendation(job) {
+    const raw = job.application_recommendation;
+    const legacy = { APPLY: 'HIGH PRIORITY', WATCH: 'REVIEW' };
+    return legacy[raw] || raw;
+}
+
 function smartJobCard(job, rank) {
     const sponsorship = SPONSORSHIP_UI[job.sponsorship_status] || SPONSORSHIP_UI.unknown;
     const freshness = FRESHNESS_UI[job.freshness_bucket] || FRESHNESS_UI.unknown;
@@ -762,7 +1051,9 @@ function smartJobCard(job, rank) {
     const gaps = (job.match_gaps || []).slice(0, 4);
     const risks = (job.match_risks || []).slice(0, 3);
     const tier = job.role_tier ? `Tier ${job.role_tier}` : 'Unclassified role';
-    const family = job.role_family ? `<span class="badge-tier">${escapeHtml(job.role_family)}</span>` : '';
+    // Career family as its human label, not the raw storage key — a card used
+    // to read "DATA_ENGINEERING".
+    const family = familyChip(job);
     const readiness = job.application_readiness_score;
     const effort = job.application_effort_estimate;
     const competition = job.competition_signal
@@ -786,23 +1077,31 @@ function smartJobCard(job, rank) {
         : '';
 
     return `
-    <article class="smart-card" data-job-id="${job.id}">
+    <article class="smart-card${job.match_is_provisional === true ? ' smart-card-provisional' : ''}"
+             data-job-id="${job.id}">
         <div class="smart-rank">#${rank}</div>
         <div class="smart-main">
             <div class="smart-head">
                 <h4 class="smart-title" data-open-job="${job.id}">${escapeHtml(job.title)}</h4>
                 <div class="smart-scores">
                     <span class="score-chip ${matchClass(job.candidate_match_score)}"
-                          title="Candidate match">${job.candidate_match_score ?? '—'}%</span>
-                    <span class="score-chip subtle" title="Opportunity score">Opp ${job.opportunity_score ?? '—'}</span>
+                          title="${escapeAttr('Candidate match — how well the posting fits your profile'
+                            + (job.match_confidence ? ` (confidence: ${job.match_confidence})` : ''))}"
+                          >${job.candidate_match_score ?? '—'}%</span>
+                    <span class="score-chip subtle" title="Opportunity — freshness, authorization, accessibility, level">Opp ${job.opportunity_score ?? '—'}</span>
+                    <span class="score-chip subtle" title="Application priority — where to spend time today">Pri ${job.application_priority_score ?? '—'}</span>
                     <span class="score-chip subtle" title="Listing quality">Q ${job.job_quality_score ?? '—'}</span>
                 </div>
             </div>
             <div class="smart-recs">
                 ${recommendationBadge(job)}
+                ${provisionalChip(job)}
+                ${freshnessCategoryChip(job)}
+                ${lifecycleChip(job)}
                 ${readiness != null ? `<span class="readiness-chip" title="Application readiness">📋 ${readiness}%</span>` : ''}
                 ${effort ? `<span class="muted-chip" title="Estimated application effort">⏱ ${escapeHtml(effort)}</span>` : ''}
             </div>
+            ${whyRecommended(job)}
             <div class="smart-meta">
                 <span><i class="fas fa-building"></i> ${escapeHtml(job.company)}</span>
                 <span><i class="fas fa-map-marker-alt"></i> ${escapeHtml(job.location || 'Location unknown')}</span>
@@ -812,6 +1111,9 @@ function smartJobCard(job, rank) {
                 <span class="badge-source">${escapeHtml(job.source || 'unknown')}</span>
                 <span class="badge-tier">${tier}</span>
                 ${family}
+                ${industryChip(job)}
+                ${hiddenRoleChip(job)}
+                ${discoveryChipScore(job)}
                 ${competition}
                 <span><i class="fas fa-dollar-sign"></i> ${escapeHtml(job.salary_display || 'Unknown')}</span>
                 ${discoveryChip(job)}
@@ -1470,6 +1772,18 @@ async function loadJobs() {
             ...(state.filters.roleTier && { role_tier: state.filters.roleTier }),
             ...(state.filters.minMatch && { min_match: state.filters.minMatch }),
             ...(state.filters.applyVerified && { apply_url_verified: 'true' }),
+            // ---- Phase 5 §7 filters ----
+            ...(state.filters.careerFamily && { career_family: state.filters.careerFamily }),
+            ...(state.filters.industry && { industry: state.filters.industry }),
+            ...(state.filters.remote && { remote: state.filters.remote }),
+            ...(state.filters.priority && { recommendation: state.filters.priority }),
+            ...(state.filters.freshnessCategory
+                && { freshness_category: state.filters.freshnessCategory }),
+            ...(state.filters.confidence && { match_confidence: state.filters.confidence }),
+            ...(state.filters.lifecycle && { lifecycle_status: state.filters.lifecycle }),
+            ...(state.filters.fullTimeOnly && { full_time_only: 'true' }),
+            ...(state.filters.hiddenGems && { hidden_gems: 'true' }),
+            ...(state.filters.underRadar && { under_the_radar: 'true' }),
         });
         
         const data = await fetchAPI(`/jobs?${params}`);
@@ -1625,6 +1939,24 @@ function initFilters() {
     bind('minMatchFilter', 'minMatch');
     bind('realisticOnlyFilter', 'realisticOnly', (el) => el.checked);
     bind('applyVerifiedFilter', 'applyVerified', (el) => el.checked);
+    // ---- Phase 5 §7 ----
+    bind('careerFamilyFilter', 'careerFamily');
+    bind('industryFilter', 'industry');
+    bind('remoteFilter', 'remote');
+    bind('priorityFilter', 'priority');
+    bind('freshnessCategoryFilter', 'freshnessCategory');
+    bind('confidenceFilter', 'confidence');
+    bind('lifecycleFilter', 'lifecycle');
+    bind('fullTimeOnlyFilter', 'fullTimeOnly', (el) => el.checked);
+    bind('hiddenGemsFilter', 'hiddenGems', (el) => el.checked);
+    bind('underRadarFilter', 'underRadar', (el) => el.checked);
+
+    // The default Jobs view leads with fresh postings (§8); the dropdown is
+    // pre-selected in the markup, so mirror it into state on init.
+    state.filters.freshnessCategory = state.filters.freshnessCategory ?? 'NEW,RECENT';
+    state.filters.fullTimeOnly = state.filters.fullTimeOnly ?? true;
+
+    populateTaxonomyFilters();
 
     const sortEl = document.getElementById('sortFilter');
     if (sortEl && !sortEl.value) sortEl.value = 'final_score';
@@ -1634,12 +1966,26 @@ function initFilters() {
             source: '', location: '', status: '', dateFilter: '', search: '',
             sortBy: 'final_score', targetStatesOnly: false, realisticOnly: true,
             sponsorshipStatus: '', roleTier: '', minMatch: '', applyVerified: false,
+            // Clearing returns to the *default* scope, not to "everything" —
+            // §8 says the default view leads with fresh full-time postings.
+            careerFamily: '', industry: '', remote: '', priority: '',
+            freshnessCategory: 'NEW,RECENT', confidence: '', lifecycle: '',
+            fullTimeOnly: true, hiddenGems: false, underRadar: false,
         };
         state.currentPage = 1;
         ['sourceFilter', 'locationFilter', 'dateFilter', 'statusFilter',
-         'sponsorshipFilter', 'roleTierFilter', 'minMatchFilter'].forEach((id) => {
+         'sponsorshipFilter', 'roleTierFilter', 'minMatchFilter',
+         'careerFamilyFilter', 'industryFilter', 'remoteFilter',
+         'priorityFilter', 'confidenceFilter', 'lifecycleFilter'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.value = '';
+        });
+        const freshSel = document.getElementById('freshnessCategoryFilter');
+        if (freshSel) freshSel.value = 'NEW,RECENT';
+        [['fullTimeOnlyFilter', true], ['hiddenGemsFilter', false],
+         ['underRadarFilter', false]].forEach(([id, on]) => {
+            const el = document.getElementById(id);
+            if (el) el.checked = on;
         });
         const sort = document.getElementById('sortFilter');
         if (sort) sort.value = 'final_score';
@@ -1651,6 +1997,35 @@ function initFilters() {
         if (search) search.value = '';
         loadJobs();
     });
+}
+
+// Family and industry options come from /api/config/careers rather than being
+// hard-coded, so the dropdowns cannot drift from the classifier taxonomy.
+async function populateTaxonomyFilters() {
+    try {
+        const cfg = await fetchAPI('/config/careers');
+        const famSel = document.getElementById('careerFamilyFilter');
+        if (famSel && cfg.families) {
+            famSel.innerHTML = '<option value="">All career families</option>'
+                + cfg.families.map(f =>
+                    `<option value="${escapeAttr(f.key)}">${escapeHtml(f.label)}</option>`
+                ).join('');
+        }
+        const indSel = document.getElementById('industryFilter');
+        if (indSel && cfg.industries) {
+            const radar = cfg.industries.filter(i => i.under_the_radar);
+            const core = cfg.industries.filter(i => !i.under_the_radar);
+            const opt = i =>
+                `<option value="${escapeAttr(i.key)}">${escapeHtml(i.label)}</option>`;
+            indSel.innerHTML = '<option value="">All industries</option>'
+                + `<optgroup label="Underrated / overlooked">${radar.map(opt).join('')}</optgroup>`
+                + `<optgroup label="High-volume sectors">${core.map(opt).join('')}</optgroup>`;
+        }
+    } catch (err) {
+        // A failed taxonomy fetch must not break the Jobs page; the hard-coded
+        // "All …" options remain usable.
+        console.warn('Could not load taxonomy filters:', err);
+    }
 }
 
 function initModals() {

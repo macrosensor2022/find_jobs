@@ -530,6 +530,8 @@
 .rec-badge.apply-now { background: rgba(239, 68, 68, 0.18); color: #f87171; border-color: rgba(239,68,68,.35); }
 .rec-badge.apply     { background: rgba(16, 185, 129, 0.18); color: #34d399; border-color: rgba(16,185,129,.35); }
 .rec-badge.watch     { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border-color: rgba(245,158,11,.3); }
+.briefing-note { margin: 4px 0 0; font-size: 0.82rem; color: #9ca3af; }
+.rec-badge.low       { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border-color: rgba(148,163,184,.28); }
 .rec-badge.skip      { background: rgba(107, 114, 128, 0.2); color: #9ca3af; border-color: rgba(107,114,128,.3); }
 .rec-badge.muted     { background: rgba(107, 114, 128, 0.12); color: #9ca3af; }
 .readiness-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px;
@@ -895,3 +897,93 @@
 .detail-v3 .v3-contact-block { display: flex; flex-direction: column; gap: 8px; }
 .detail-v3 .v3contact { border-left: 3px solid rgba(139,92,246,.5); padding-left: 10px; }
 .detail-v3 p { color: var(--text-secondary); line-height: 1.5; margin: 6px 0; }
+
+
+/* ==========================================================================
+   Phase 5 — dashboard sections, career-family nav, freshness + provisional
+   ========================================================================== */
+
+/* Freshness scope bar (§8): says what the default view covers and how much
+   sits outside it. */
+.dash-scopebar { margin: 14px 0 6px; padding: 10px 12px; border-radius: 10px;
+    background: rgba(148,163,184,.07); border: 1px solid rgba(148,163,184,.15); }
+.scope-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.scope-label { font-size: .8rem; font-weight: 600; color: #cbd5e1; }
+.scope-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+    border-radius: 999px; font-size: .78rem; cursor: pointer;
+    border: 1px solid rgba(148,163,184,.28); background: transparent; color: #94a3b8; }
+.scope-chip.on { background: rgba(59,130,246,.18); color: #93c5fd;
+    border-color: rgba(59,130,246,.4); }
+.scope-chip .scope-n { font-weight: 700; }
+.scope-note { font-size: .78rem; color: #94a3b8; }
+.scope-sub { margin-top: 6px; font-size: .76rem; color: #94a3b8; }
+.scope-history { color: #cbd5e1; }
+
+/* Career-family nav (§1). All seven always shown, zero included. */
+.family-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 16px; }
+.fam-btn { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
+    border-radius: 999px; font-size: .82rem; cursor: pointer;
+    border: 1px solid rgba(148,163,184,.25); background: rgba(148,163,184,.06);
+    color: #cbd5e1; }
+.fam-btn:hover { border-color: rgba(148,163,184,.45); }
+.fam-btn.on { background: rgba(16,185,129,.18); color: #6ee7b7;
+    border-color: rgba(16,185,129,.4); }
+.fam-btn.empty { opacity: .5; }
+.fam-btn .fam-n { font-weight: 700; }
+.fam-btn .fam-new { font-size: .7rem; color: #34d399; }
+
+/* Priority sections (§2) */
+.dash-sections { display: flex; flex-direction: column; gap: 22px; }
+.dash-section .section-header { flex-direction: column; align-items: flex-start; gap: 2px; }
+.dash-section .section-count { display: inline-block; margin-left: 8px; padding: 1px 8px;
+    border-radius: 999px; font-size: .75rem; background: rgba(148,163,184,.18);
+    color: #cbd5e1; }
+.dash-section .section-detail { margin: 0; font-size: .8rem; color: #94a3b8; }
+.legacy-top-jobs { margin-top: 26px; }
+.legacy-top-jobs > summary { cursor: pointer; font-size: .85rem; color: #94a3b8;
+    padding: 6px 0; }
+
+/* §3 — freshness category chips */
+.fresh-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+    border-radius: 999px; font-size: .76rem; border: 1px solid transparent; }
+.fresh-new    { background: rgba(16,185,129,.16); color: #6ee7b7; border-color: rgba(16,185,129,.3); }
+.fresh-recent { background: rgba(234,179,8,.14);  color: #fde047; border-color: rgba(234,179,8,.28); }
+.fresh-aging  { background: rgba(249,115,22,.14); color: #fdba74; border-color: rgba(249,115,22,.28); }
+.fresh-stale  { background: rgba(239,68,68,.14);  color: #fca5a5; border-color: rgba(239,68,68,.28); }
+.fresh-unknown{ background: rgba(148,163,184,.14); color: #cbd5e1; }
+
+/* §4 — provisional vs assessed must not look alike */
+.prov-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+    border-radius: 999px; font-size: .76rem; font-weight: 600; }
+.prov-yes { background: rgba(249,115,22,.18); color: #fdba74;
+    border: 1px dashed rgba(249,115,22,.5); }
+.prov-no { background: rgba(16,185,129,.14); color: #6ee7b7;
+    border: 1px solid rgba(16,185,129,.3); }
+.prov-unknown { background: rgba(148,163,184,.12); color: #94a3b8;
+    border: 1px solid rgba(148,163,184,.25); }
+/* A provisional card is visually distinct at a glance, not just by its chip. */
+.smart-card-provisional { border-left: 3px dashed rgba(249,115,22,.55); }
+
+/* Lifecycle, family, industry, hidden-role and discovery chips */
+.life-chip, .fam-chip, .ind-chip, .gem-chip, .disc-chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+    border-radius: 6px; font-size: .74rem; }
+.life-ok    { background: rgba(16,185,129,.12); color: #6ee7b7; }
+.life-warn  { background: rgba(234,179,8,.12);  color: #fde047; }
+.life-bad   { background: rgba(239,68,68,.14);  color: #fca5a5; }
+.life-muted { background: rgba(148,163,184,.12); color: #94a3b8; }
+.fam-chip { background: rgba(139,92,246,.15); color: #c4b5fd; }
+.ind-chip { background: rgba(56,189,248,.12); color: #7dd3fc; }
+.ind-chip em { font-style: normal; opacity: .8; }
+.gem-chip { background: rgba(236,72,153,.14); color: #f9a8d4; }
+.disc-chip { background: rgba(148,163,184,.12); color: #cbd5e1; }
+
+/* §5 — the one-line "why this is recommended" */
+.why-rec { margin: 6px 0 2px; font-size: .8rem; color: #cbd5e1; }
+.why-rec strong { color: #e2e8f0; }
+
+@media (max-width: 640px) {
+    .family-nav { gap: 6px; }
+    .fam-btn { font-size: .76rem; padding: 5px 9px; }
+    .dash-scopebar { max-width: 100%; min-width: 0; }
+}

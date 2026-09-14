@@ -32,6 +32,18 @@ def _iso(value):
     return value.astimezone(timezone.utc).isoformat()
 
 
+def _family_label(family):
+    """Display name for a stored career family, or None.
+
+    Kept out of `to_dict` so the import stays local — `backend.models` is
+    imported by scripts that never touch the services layer.
+    """
+    if not family:
+        return None
+    from services.role_family import label_for
+    return label_for(family)
+
+
 def _load_json(raw, default):
     if not raw:
         return default
@@ -238,6 +250,32 @@ class Job(db.Model):
     skill_gap_matrix = db.Column(db.Text, nullable=True)       # JSON matrix
     hidden_fit = db.Column(db.Boolean, default=False)
 
+    # ---- V2 §15 — scores kept separate from candidate match ---------------
+    # Hidden Role: how strongly this is a role an obvious-title search would
+    # have missed. Discovery: how hard the posting is to find at all.
+    # Neither feeds final_score; both reach the ranking only through the
+    # capped, fit-gated bonuses in services/priority.py.
+    hidden_role_score = db.Column(db.Integer, nullable=True)
+    hidden_role_reason = db.Column(db.Text, nullable=True)
+    hidden_role_breakdown = db.Column(db.Text, nullable=True)   # JSON
+    discovery_score = db.Column(db.Integer, nullable=True)
+    discovery_breakdown = db.Column(db.Text, nullable=True)     # JSON
+    # Component split behind application_priority_score, incl. whether the
+    # hidden/discovery bonuses were gated off by a low candidate match.
+    priority_breakdown = db.Column(db.Text, nullable=True)       # JSON
+    # low | medium | high — how much of the match score was measurable.
+    match_confidence = db.Column(db.String(8), nullable=True)
+    # 0.0-1.0 share of the match weight that rested on observed evidence.
+    # Selects the priority blend and gates the LOW PRIORITY / SKIP bands.
+    match_measured_weight = db.Column(db.Float, nullable=True)
+
+    # ---- Canonical lifecycle status (V2 §10) ------------------------------
+    # ACTIVE | CLOSED | STALE | NEEDS_VERIFICATION. Derived from date_posted,
+    # application_url_status and last_verified_at by services/lifecycle.py.
+    # Like freshness_bucket this column exists for SQL filtering and goes
+    # stale as wall-clock time passes — read paths use live_lifecycle_status().
+    lifecycle_status = db.Column(db.String(20), nullable=True)
+
     is_not_interested = db.Column(db.Boolean, default=False)
 
     created_at = db.Column(db.DateTime, default=_utcnow)
@@ -261,6 +299,17 @@ class Job(db.Model):
         """
         from services.maintenance import live_freshness as _live
         return _live(self.date_posted, now=now)
+
+    def live_lifecycle_status(self, now=None):
+        """Lifecycle status recomputed against *now*.
+
+        The stored ``lifecycle_status`` column is only accurate as of the last
+        refresh: a job written as ACTIVE yesterday can be STALE today purely
+        because time passed. Read paths use this so the dashboard can never
+        claim a 40-day-old posting is active.
+        """
+        from services.lifecycle import evaluate
+        return evaluate(self, now=now)
 
     def age_days(self, now=None):
         """Whole days since the source posted this job, or None if unknown."""
@@ -361,6 +410,9 @@ class Job(db.Model):
             'sponsorship_evidence_source': self.sponsorship_evidence_source,
             'sponsorship_reason': self.sponsorship_reason,
             'role_family': self.role_family,
+            # Human label, resolving pre-V2 stored values through the alias
+            # map so a legacy 'AI_DATA' row still renders a real family name.
+            'role_family_label': _family_label(self.role_family),
             'role_tier': self.role_tier,
             'seniority_level': self.seniority_level,
             'remote_type': self.remote_type or 'unknown',
@@ -417,6 +469,15 @@ class Job(db.Model):
         data['freshness_hours'] = hours
         data['freshness_bucket'] = bucket or 'unknown'
         data['freshness_label'] = BUCKET_LABELS.get(bucket or 'unknown')
+        # §11 display category (NEW / RECENT / AGING / STALE / UNKNOWN).
+        # Coarser bands over the same posting age; the fine `freshness_bucket`
+        # above still drives the opportunity score.
+        from services.freshness import (CATEGORY_DESCRIPTIONS, CATEGORY_LABELS,
+                                        category_for)
+        category = category_for(hours)
+        data['freshness_category'] = category
+        data['freshness_category_label'] = CATEGORY_LABELS.get(category)
+        data['freshness_category_detail'] = CATEGORY_DESCRIPTIONS.get(category)
         data['posted_age_days'] = None if hours is None else hours // 24
         data['posted_age_text'] = (
             human_age(self.date_posted) if self.date_posted else 'Posting date unknown'
@@ -435,6 +496,44 @@ class Job(db.Model):
         data['rediscovered'] = bool(
             self.last_seen and self.first_seen and self.last_seen > self.first_seen
         )
+
+        # ---- V2 §15 scores + their explanations -----------------------------
+        # Each score ships with its breakdown so a card can show *why*.
+        data['hidden_role_score'] = self.hidden_role_score
+        data['hidden_role_reason'] = self.hidden_role_reason
+        data['hidden_role_breakdown'] = _load_json(self.hidden_role_breakdown, None)
+        data['discovery_score'] = self.discovery_score
+        data['discovery_breakdown'] = _load_json(self.discovery_breakdown, None)
+        data['priority_breakdown'] = _load_json(self.priority_breakdown, None)
+        data['match_confidence'] = self.match_confidence
+        data['match_measured_weight'] = self.match_measured_weight
+        # True when too little of the posting could be read to rate fit — the
+        # UI uses this to explain why a job sits in REVIEW.
+        # Tri-state on purpose. `False` means "we read the posting and the
+        # score is trustworthy"; a row never re-scored has no basis for that
+        # claim, so it reports `None` and the card shows "confidence unknown".
+        # Returning False here let unscored rows render as assessed.
+        from config.settings import Config as _Config
+        data['match_is_provisional'] = (
+            None if self.match_measured_weight is None
+            else self.match_measured_weight < _Config.PRIORITY_CONFIDENCE_MIN_WEIGHT
+        )
+        # Rows scored by the pre-V2 four-band engine still hold 'APPLY' or
+        # 'WATCH'. Serve the canonical five-band value so the UI badge does
+        # not fall back to "Unknown" for every job scored before this change.
+        from services.priority import canonical_action
+        data['application_recommendation'] = (
+            canonical_action(self.application_recommendation)
+            or self.application_recommendation
+        )
+
+        # ---- Lifecycle status, also computed against *now* ------------------
+        # Serving the stored column would let a posting that aged past the
+        # policy overnight keep reporting ACTIVE until the next refresh.
+        lifecycle = self.live_lifecycle_status()
+        data['lifecycle_status'] = lifecycle['status']
+        data['lifecycle_label'] = lifecycle['label']
+        data['lifecycle_reason'] = lifecycle['reason']
         return data
 
     def _salary_display(self):

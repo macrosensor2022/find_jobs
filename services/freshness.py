@@ -25,6 +25,74 @@ _BUCKET_SCORE = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Display categories (V2 §11)
+# ---------------------------------------------------------------------------
+# These are a *presentation* layer over the same posting age, deliberately
+# separate from `Config.FRESHNESS_BUCKETS` above. The buckets are finer
+# (6h/24h/3d/7d/14d) and feed the opportunity score; changing them would
+# change scoring, which Phase 5 must not do. §11 asks for four coarse bands
+# for the dashboard, so they are derived here instead.
+#
+# Both come from `date_posted` and nothing else. A posting with no date gets
+# UNKNOWN — never a category, and never a guessed date.
+NEW = 'NEW'
+RECENT = 'RECENT'
+AGING = 'AGING'
+STALE_CATEGORY = 'STALE'
+UNKNOWN_CATEGORY = 'UNKNOWN'
+
+CATEGORIES = (NEW, RECENT, AGING, STALE_CATEGORY, UNKNOWN_CATEGORY)
+
+#: Day ceilings, ascending. `category_for` returns the first band the age
+#: falls under.
+CATEGORY_DAYS = (
+    (7, NEW),        # 0-7 days
+    (14, RECENT),    # 8-14 days
+    (30, AGING),     # 15-30 days
+    (None, STALE_CATEGORY),   # 30+ days
+)
+
+CATEGORY_LABELS = {
+    NEW: 'New',
+    RECENT: 'Recent',
+    AGING: 'Aging',
+    STALE_CATEGORY: 'Stale',
+    UNKNOWN_CATEGORY: 'Date unknown',
+}
+
+CATEGORY_DESCRIPTIONS = {
+    NEW: 'Posted in the last 7 days',
+    RECENT: 'Posted 8-14 days ago',
+    AGING: 'Posted 15-30 days ago',
+    STALE_CATEGORY: 'Posted more than 30 days ago',
+    UNKNOWN_CATEGORY: 'The source did not publish a posting date',
+}
+
+#: Categories the default dashboard leads with (§8).
+DEFAULT_CATEGORIES = (NEW, RECENT)
+
+
+def category_for(hours):
+    """Map an age in hours to a §11 display category.
+
+    ``None`` hours means the source published no posting date, which is
+    reported as UNKNOWN rather than assigned a band.
+    """
+    if hours is None:
+        return UNKNOWN_CATEGORY
+    days = hours / 24.0
+    for ceiling, name in CATEGORY_DAYS:
+        if ceiling is None or days <= ceiling:
+            return name
+    return STALE_CATEGORY
+
+
+def category_from_date(date_posted, now=None):
+    """§11 category straight from a posting date."""
+    return category_for(age_hours(date_posted, now=now))
+
+
 def _as_utc(value):
     if value is None:
         return None
@@ -55,12 +123,18 @@ def bucket_for(hours):
 def evaluate(date_posted, now=None):
     hours = age_hours(date_posted, now)
     bucket = bucket_for(hours)
+    category = category_for(hours)
     return {
         'hours': hours,
         'bucket': bucket,
         'label': BUCKET_LABELS[bucket],
         'score': _BUCKET_SCORE[bucket],
         'is_known': hours is not None,
+        # §11 display category. Same posting age, coarser bands; the score
+        # above still comes from `bucket`, so scoring is unaffected.
+        'category': category,
+        'category_label': CATEGORY_LABELS[category],
+        'category_description': CATEGORY_DESCRIPTIONS[category],
     }
 
 

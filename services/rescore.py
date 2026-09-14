@@ -18,6 +18,7 @@ import logging
 from config.settings import Config
 from services.dedupe import build_dedupe_key
 from services.freshness import is_expired
+from services.priority import ACTIONS as PRIORITY_ACTIONS
 from services.ranking import apply_to_model, score_job
 
 logger = logging.getLogger(__name__)
@@ -46,17 +47,35 @@ def job_payload(job):
         'competition_score': job.competition_score,
         'competition_signal': job.competition_signal,
         'industry_opportunity_score': job.industry_opportunity_score,
+        # V2 §15 — Discovery reads reachability facts only. These are the
+        # stored columns it needs; none of them describe candidate fit.
+        'source_count': job.source_count,
+        'industry': job.industry,
+        'under_the_radar': job.under_the_radar,
     }
 
 
 def needs_rescore(job):
-    """True when a row is missing any field the current engine produces."""
+    """True when a row is missing any field the current engine produces.
+
+    Adding a scored field means adding it here too, or existing rows silently
+    keep NULL for it — the exact bug that left 701 of 740 rows with a final
+    score but no recommendation, industry or golden score.
+    """
     return (
         job.final_score is None
         or job.application_recommendation is None
         or job.application_priority_score is None
         or job.golden_opportunity_score is None
         or job.industry is None
+        # V2 §15 additions
+        or job.hidden_role_score is None
+        or job.discovery_score is None
+        or job.priority_breakdown is None
+        or job.match_confidence is None
+        or job.match_measured_weight is None
+        # Rows written by the pre-V2 four-band engine carry 'APPLY'/'WATCH'.
+        or job.application_recommendation not in PRIORITY_ACTIONS
         or job.role_tier is None and not job.role_blocked
     )
 

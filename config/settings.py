@@ -4,6 +4,8 @@ import tempfile
 
 from dotenv import load_dotenv
 
+from config import careers, industries, locations
+
 load_dotenv()
 
 
@@ -91,10 +93,13 @@ class Config:
         'DEFAULT_LINKEDIN_URL',
         'https://www.linkedin.com/in/vinaysj2003/',
     )
+    # Seeded on first run only — the Profile page owns this afterwards
+    # (invariant 8). Widened from the DE/Analytics/BI-only lane to the seven
+    # V2 career families.
     DEFAULT_TARGET_ROLE = os.getenv(
         'DEFAULT_TARGET_ROLE',
-        'Data Engineer / Analytics Engineer / BI Engineer '
-        '(SQL Server, SSIS, Azure, Power BI) — Full-Time New Grad',
+        'Software / AI / ML / Data / Database / Analytics / Cloud Engineering '
+        '— Full-Time Early Career',
     )
     # Synced from LinkedIn PDF export Profile (1).pdf — Aug 19, 2026
     PROFILE_SUMMARY = (
@@ -103,7 +108,7 @@ class Config:
         "proxies, roles, sessions); extended production data mart with DimTags via SQL Server + SSIS; "
         "ETL package updates, data-quality filters, Git/Azure DevOps production promotions; "
         "partnered with Data & Analytics / Reporting for BI-facing pipelines. "
-        "MS CS @ Northeastern (Sep 2025–Dec 2027), Portland ME / Boston. "
+        "MS CS @ Northeastern (Sep 2025–May 2027), Portland ME / Boston. "
         "RA – Steelcase conversational intelligence (Feb–May 2026, Roux Working Lab: AI/NLP, embeddings). "
         "GTA – Algorithms (Jan–Apr 2026). "
         "Prior: Data Science Intern @ Besant (Python, MySQL, Power BI, ETL, Fernet); "
@@ -151,7 +156,13 @@ class Config:
     TARGET_STATES = [
         'MA', 'ME', 'CT', 'NJ', 'TX', 'NY', 'PA', 'MD', 'VA', 'DC',
     ]
-    EXCLUDED_STATES = ['CA', 'WA', 'OR']
+    # Empty by default. This used to be ['CA', 'WA', 'OR'], applied to every
+    # search — which removed a large share of the AI/ML and software postings
+    # that V2 adds as target families. Still configurable per user.
+    EXCLUDED_STATES = [
+        s.strip().upper() for s in os.getenv('EXCLUDED_STATES', '').split(',')
+        if s.strip()
+    ]
 
     METRO_FLAGS = {
         '25540': 'high_opportunity',  # Hartford CT
@@ -162,7 +173,16 @@ class Config:
     }
     DE_SOC_CODES = ['15-1243', '15-2051', '15-1211']
 
-    # ATS-direct boards (Greenhouse / Lever / Ashby) — sponsor-dense employers
+    # ATS-direct boards (Greenhouse / Lever / Ashby) — sponsor-dense employers.
+    #
+    # Every slug here must resolve to HTTP 200 on the platform's public API.
+    # `python scripts/verify_ats_boards.py` checks them; `AtsBoardScraper`
+    # reports any that break at run time instead of quietly returning zero.
+    #
+    # Removed 2026-09-10 after verifying all four platforms return 404 for
+    # them (the employers have left public Greenhouse/Lever): shopify,
+    # lever/netflix, fidelity, wayfair, chewy. No replacement slug was
+    # invented for them.
     ATS_BOARDS = [
         {'platform': 'greenhouse', 'slug': 'toast', 'company': 'Toast', 'hint': 'Boston, MA'},
         {'platform': 'greenhouse', 'slug': 'hubspot', 'company': 'HubSpot', 'hint': 'Cambridge, MA'},
@@ -170,37 +190,39 @@ class Config:
         {'platform': 'greenhouse', 'slug': 'twilio', 'company': 'Twilio', 'hint': 'Austin, TX'},
         {'platform': 'greenhouse', 'slug': 'datadog', 'company': 'Datadog', 'hint': 'New York, NY'},
         {'platform': 'greenhouse', 'slug': 'stripe', 'company': 'Stripe', 'hint': 'Remote'},
-        {'platform': 'greenhouse', 'slug': 'shopify', 'company': 'Shopify', 'hint': 'Remote'},
         {'platform': 'greenhouse', 'slug': 'airbnb', 'company': 'Airbnb', 'hint': 'Remote'},
         {'platform': 'greenhouse', 'slug': 'duolingo', 'company': 'Duolingo', 'hint': 'Pittsburgh, PA'},
-        {'platform': 'lever', 'slug': 'netflix', 'company': 'Netflix', 'hint': 'Remote'},
         {'platform': 'ashby', 'slug': 'ramp', 'company': 'Ramp', 'hint': 'New York, NY'},
+        # Lever boards — every slug below returned HTTP 200 with a non-empty
+        # payload when checked on 2026-09-10. The previous only Lever entry
+        # (netflix) had been a dead 404 for an unknown length of time, which
+        # left the Lever adapter untested against live data.
+        {'platform': 'lever', 'slug': 'palantir', 'company': 'Palantir Technologies', 'hint': 'Denver, CO'},
+        {'platform': 'lever', 'slug': 'spotify', 'company': 'Spotify', 'hint': 'New York, NY'},
+        {'platform': 'lever', 'slug': 'matchgroup', 'company': 'Match Group', 'hint': 'Dallas, TX'},
         # Common public boards in target metros (slugs verified via public API)
-        {'platform': 'greenhouse', 'slug': 'fidelity', 'company': 'Fidelity Investments', 'hint': 'Boston, MA'},
-        {'platform': 'greenhouse', 'slug': 'wayfair', 'company': 'Wayfair', 'hint': 'Boston, MA'},
-        {'platform': 'greenhouse', 'slug': 'chewy', 'company': 'Chewy', 'hint': 'Boston, MA'},
         {'platform': 'greenhouse', 'slug': 'indeed', 'company': 'Indeed', 'hint': 'Austin, TX'},
         {'platform': 'greenhouse', 'slug': 'dropbox', 'company': 'Dropbox', 'hint': 'Remote'},
     ]
 
     # Legacy location strings for post-filter (prefer TARGET_STATES)
-    TARGET_LOCATIONS = [
-        "United States", "USA",
-        "Maine", "ME", "Portland", "Bangor",
-        "Massachusetts", "MA", "Boston",
-        "Connecticut", "CT", "Hartford",
-        "New Jersey", "NJ",
-        "Texas", "TX", "Dallas", "Austin", "Houston",
-        "Tennessee", "TN", "Nashville",
-        "North Carolina", "NC", "Charlotte",
-        "Ohio", "OH", "Columbus",
-        "Minnesota", "MN", "Minneapolis",
-        "Arizona", "AZ", "Phoenix",
-        "Utah", "UT",
-        "Colorado", "CO", "Denver",
-        "Remote",
-    ]
-    
+    # ---- Locations (V2 §7) -----------------------------------------------
+    # Grouped, per-state city lists live in `config/locations.py` so the
+    # discovery matrix can iterate them (§20) and the user can multi-select
+    # them (§26). The pre-V2 config was a flat list of states and metros.
+    #
+    # Groups are additive, never restrictive — §7: "Do not restrict results to
+    # these cities." NATIONWIDE covers everything else.
+    LOCATION_GROUPS = locations.ALL_GROUPS
+    LOCATION_GROUP_LABELS = locations.GROUP_LABELS
+    ENABLED_LOCATION_GROUPS = list(locations.DEFAULT_GROUPS)
+
+    # Loose match tokens (city + state name + state code) for the keyword and
+    # location filters, which compare posting location text.
+    TARGET_LOCATIONS = locations.match_tokens()
+    # "City, ST" strings for the discovery matrix.
+    DISCOVERY_LOCATIONS = locations.search_locations()
+
     # ---- Search keywords — full-time / new-grad DE & analytics lane ----
     SEARCH_KEYWORDS = [
         "Data Engineer",
@@ -531,25 +553,45 @@ class Config:
     # place. It previously lived here as '2027-05-01', again as a literal in
     # backend/app.py, and as Dec 2027 in PROFILE_SUMMARY and the stored
     # profile — three sources, two answers.
+    #
+    # Confirmed by the user on 2026-09-10 as **May 2027**, matching the V2
+    # spec (§2). PROFILE_SUMMARY and the stored profile row were corrected to
+    # agree. This date drives the OPT timeline and the early-career experience
+    # gate, so the three sources must never disagree again.
     EDUCATION = [
         {
             'degree': 'MS',
             'field': 'Computer Science',
             'school': 'Northeastern University',
             'gpa': 4.0,
-            # Sep 2025 - Dec 2027, matching PROFILE_SUMMARY and the stored profile.
-            'end_date': '2027-12-15',
+            # Sep 2025 - May 2027. User-confirmed 2026-09-10.
+            'end_date': '2027-05-15',
             'is_current': True,
         },
         {
-            'degree': 'BS',
-            'field': 'Computer Science Engineering',
-            'school': None,
+            # Named by the user in the V2 spec (§2); previously unrecorded.
+            'degree': 'B.E.',
+            'field': 'Computer Science and Engineering',
+            'school': 'Sri Venkateswara College of Engineering / Anna University',
             'gpa': None,
             'end_date': None,
             'is_current': False,
         },
     ]
+
+    # ---- Work authorization (V2 §2, §16) ---------------------------------
+    # Stated by the user, not inferred. These describe the *candidate*; a
+    # job's sponsorship status is assessed separately from its own text by
+    # services/sponsorship.py and is `unknown` without evidence.
+    WORK_AUTHORIZATION = {
+        'status': 'F-1',
+        'country': 'US',
+        'is_international_student': True,
+        'opt_eligible': True,          # after graduation
+        'stem_opt_eligible': True,     # MS CS is a STEM field
+        'needs_future_sponsorship': True,
+        'has_permanent_authorization': False,
+    }
 
     # Structured from PROFILE_SUMMARY already stored in this file. Nothing invented.
     EXPERIENCE = [
@@ -669,45 +711,53 @@ class Config:
         ('Docker', 'devops', 3),
         ('Cloud Computing', 'cloud', 3),
         ('DevOps', 'devops', 3),
+        # Named in the V2 spec (§2, §14) and previously absent, so postings
+        # asking for them scored no skill match at all.
+        ('Bash', 'language', 3),
+        ('FastAPI', 'framework', 3),
+        ('LLM', 'ml', 3),
+        ('RAG', 'ml', 3),
+        ('APIs', 'domain', 4),
+        ('REST API', 'domain', 4),
+        ('Data Integration', 'domain', 4),
+        ('Linux', 'tooling', 3),
+        ('CI/CD', 'devops', 3),
     ]
 
-    # ---- Role tiers (semantic classification targets) -------------------------
-    ROLE_TIERS = {
-        1: [
-            'analytics engineer', 'data analyst', 'business intelligence analyst',
-            'bi analyst', 'bi engineer', 'business intelligence engineer',
-            'data quality analyst', 'data governance analyst', 'data integration',
-            'junior data engineer', 'associate data engineer', 'etl developer',
-            'business intelligence developer', 'bi developer', 'reporting analyst',
-        ],
-        2: [
-            'data engineer', 'cloud data engineer', 'azure data engineer',
-            'data platform engineer', 'data operations engineer', 'dataops',
-            'backend data engineer', 'analytics developer', 'data warehouse engineer',
-            'database developer', 'data infrastructure engineer',
-        ],
-        3: [
-            'data scientist', 'ml engineer', 'machine learning engineer',
-            'ai engineer', 'nlp engineer', 'applied scientist',
-            'research engineer', 'decision scientist',
-        ],
-    }
+    # ---- Career families & role tiers (V2 §3) ---------------------------
+    # The seven career families live in `config/careers.py`. ROLE_TIERS is
+    # derived from them so every target family lands in a tier.
+    #
+    # Before V2 this was a hand-written data-only list, so SWE, AI, Cloud and
+    # Business-Systems titles classified to `role_tier = NULL` — and
+    # `briefing.realistic_filters` required a non-NULL tier, which made them
+    # invisible on Today *and* on the Jobs list even when they scored well.
+    CAREER_FAMILIES = careers.CAREER_FAMILIES
+    CAREER_FAMILY_ORDER = careers.FAMILY_ORDER
+    CAREER_FAMILY_LABELS = careers.FAMILY_LABELS
 
-    # Titles that are a poor fit regardless of keyword overlap
-    ROLE_AVOID = [
-        'frontend', 'front-end', 'front end', 'ui developer', 'ui engineer',
-        'react developer', 'angular developer', 'vue developer', 'web designer',
-        'ux designer', 'ux researcher', 'graphic designer', 'ios developer',
-        'android developer', 'mobile developer', 'game developer',
-        'salesforce developer', 'wordpress', 'seo ', 'qa tester',
-        # Pure product/SWE titles that previously leaked in via "engineer" overlap
-        # (Avoid phrases that also appear inside good titles like "Data Platform Engineer")
-        'backend engineer', 'back-end engineer', 'back end engineer',
-        'software engineer', 'full stack', 'fullstack', 'full-stack',
-        'growth engineer', 'devops engineer',
-        'site reliability', 'sre ', 'security engineer',
-        'solutions engineer', 'sales engineer', 'support engineer',
-    ]
+    # Families included in the default dashboard. All seven by default (§29);
+    # editable per user as a multi-select (§26).
+    ENABLED_CAREER_FAMILIES = list(careers.FAMILY_ORDER)
+
+    ROLE_TIERS = careers.role_tiers()
+    # Discriminating tokens for the classifier's token-overlap matching,
+    # derived from the family titles so it cannot drift from the taxonomy.
+    CAREER_ANCHOR_TOKENS = careers.anchor_tokens()
+
+    # Titles that are a poor fit regardless of keyword overlap.
+    #
+    # This is about the *profile*, never about level. It no longer contains
+    # 'software engineer', 'backend engineer', 'full stack', 'devops engineer'
+    # or 'site reliability': those are V2 target families, and blocklisting
+    # them made a fresh `Software Engineer I` posting ineligible before it was
+    # ever stored. Level is handled by SENIORITY_REJECT + services/experience,
+    # so an over-senior posting is reported as the wrong *level* rather than
+    # the wrong role.
+    ROLE_AVOID = careers.OFF_TARGET_TITLES
+    SENIORITY_REJECT = careers.SENIORITY_REJECT
+    EARLY_CAREER_MARKERS = careers.EARLY_CAREER_MARKERS
+    EXCLUDED_EMPLOYMENT = careers.EXCLUDED_EMPLOYMENT
 
     ROLE_TIER_WEIGHT = {1: 100.0, 2: 85.0, 3: 60.0}
     ROLE_UNKNOWN_SCORE = float(os.getenv('ROLE_UNKNOWN_SCORE', '35'))
@@ -737,6 +787,81 @@ class Config:
         'accessibility': 0.10,
         'experience_difficulty': 0.10,
     }
+
+    # ---- Hidden Role Score weights (V2 §5, §15) --------------------------
+    # A separate score from candidate match: "would I have missed this?".
+    # Title mismatch leads because it is the definition of hidden; overlap is
+    # the evidence it still fits. See services/hidden_role.py.
+    HIDDEN_ROLE_WEIGHTS = {
+        'title_mismatch': 0.35,
+        'responsibility_overlap': 0.30,
+        'transferable_skills': 0.20,
+        'career_pathway': 0.15,
+    }
+
+    # ---- Discovery Score weights (V2 §15) --------------------------------
+    # Reachability only — how hard the posting is to find. Deliberately has no
+    # candidate-fit input, and never consults applicant or competition data.
+    # See services/discovery_score.py.
+    DISCOVERY_WEIGHTS = {
+        'source_directness': 0.30,
+        'title_obviousness': 0.25,
+        'source_breadth': 0.20,
+        'industry_obscurity': 0.15,
+        'market_obscurity': 0.10,
+    }
+
+    # ---- Confidence-aware priority blend (V2 §15/§17 calibration) --------
+    # 90% of stored postings have no usable description, which pins their
+    # candidate-match score into a 53-58 band: the five text-dependent
+    # dimensions hold 0.85 of the weight and all clamp to 50, leaving only
+    # `role` and `location` live. 132 of 279 visible jobs scored exactly 58.
+    #
+    # Inflating those scores would fabricate confidence, so the match score is
+    # left alone and the *ranking* adapts instead: where fit is unmeasurable,
+    # weight moves onto signals that are known for every job — posting
+    # freshness and discovery. Both blends sum to 1.0.
+    #
+    # `measured_weight` comes from services/matching (share of the match
+    # weight that rested on something actually observed).
+    PRIORITY_CONFIDENCE_MIN_WEIGHT = float(
+        os.getenv('PRIORITY_CONFIDENCE_MIN_WEIGHT', '0.50')
+    )
+    PRIORITY_BLEND_CONFIDENT = {
+        'match': 0.60, 'opportunity': 0.20, 'quality': 0.10,
+        'freshness': 0.10, 'discovery': 0.00,
+    }
+    PRIORITY_BLEND_LOW_CONFIDENCE = {
+        'match': 0.35, 'opportunity': 0.20, 'quality': 0.10,
+        'freshness': 0.25, 'discovery': 0.10,
+    }
+
+    # ---- Priority bonuses for hidden / discovery -------------------------
+    # Hidden Role and Discovery adjust the *priority* score (where to spend
+    # application time) but never `final_score`, and never candidate match.
+    #
+    # PRIORITY_BONUS_MIN_MATCH is the guard that stops an obscure job with a
+    # weak fit being promoted: below this candidate-match score neither bonus
+    # applies at all. The caps keep both signals as nudges — they can reorder
+    # comparable jobs, never rescue an unsuitable one.
+    PRIORITY_BONUS_MIN_MATCH = float(os.getenv('PRIORITY_BONUS_MIN_MATCH', '55'))
+    PRIORITY_HIDDEN_BONUS_MAX = float(os.getenv('PRIORITY_HIDDEN_BONUS_MAX', '6'))
+    # Discovery moved from a standalone bonus into the low-confidence blend
+    # above, where it does real work. Kept at 0 so any caller still passing it
+    # cannot double-count reachability.
+    PRIORITY_DISCOVERY_BONUS_MAX = float(os.getenv('PRIORITY_DISCOVERY_BONUS_MAX', '0'))
+
+    # ---- Application priority bands (V2 §17) -----------------------------
+    # Five bands. Pre-V2 there were four (APPLY NOW / APPLY / WATCH / SKIP);
+    # `services/priority.LEGACY_ACTION_ALIASES` maps the stored values of the
+    # two that were renamed so existing rows keep rendering.
+    # Recalibrated against the live distribution. At 80/65/45/30 the bottom
+    # two bands were unreachable (observed priority floor was 51), so three of
+    # five bands carried every job.
+    PRIORITY_BAND_APPLY_NOW = float(os.getenv('PRIORITY_BAND_APPLY_NOW', '80'))
+    PRIORITY_BAND_HIGH = float(os.getenv('PRIORITY_BAND_HIGH', '68'))
+    PRIORITY_BAND_REVIEW = float(os.getenv('PRIORITY_BAND_REVIEW', '56'))
+    PRIORITY_BAND_LOW = float(os.getenv('PRIORITY_BAND_LOW', '46'))
 
     # ---- Location preferences (editable from the UI; these are seed defaults) --
     PREFERRED_STATES = ['MA', 'ME', 'CT', 'NJ', 'TX', 'NY', 'PA', 'MD', 'VA', 'DC']
@@ -779,7 +904,12 @@ class Config:
     # ---- Daily briefing ------------------------------------------------------
     DAILY_TOP_N = int(os.getenv('DAILY_TOP_N', '10'))
     # Today briefing: only Tier 1–2 by default (set 3 to include ML/AI stretch)
-    BRIEFING_MAX_ROLE_TIER = int(os.getenv('BRIEFING_MAX_ROLE_TIER', '2'))
+    # Tier ceiling for the Today briefing. All seven V2 families are tier 1
+    # or 2, so this no longer excludes any lane — it was the setting that
+    # silently kept every AI/ML role off Today, because under the pre-V2
+    # data-only tiers those were the only tier-3 entries. Family inclusion is
+    # the real control now (see ENABLED_CAREER_FAMILIES).
+    BRIEFING_MAX_ROLE_TIER = int(os.getenv('BRIEFING_MAX_ROLE_TIER', '3'))
     STRONG_MATCH_MIN = int(os.getenv('STRONG_MATCH_MIN', '75'))
     EXCELLENT_MATCH_MIN = int(os.getenv('EXCELLENT_MATCH_MIN', '90'))
 
@@ -1102,133 +1232,24 @@ class Config:
     # "core" == the user's conventional high-volume target industries.
     # "under-the-radar" == outside those, surfaced as a research signal (NOT a
     # claim of lower competition).
-    CORE_INDUSTRIES = [
-        'TECHNOLOGY', 'FINANCE', 'HEALTHCARE', 'CONSULTING',
-        'RETAIL', 'INSURANCE', 'TELECOMMUNICATIONS', 'GOVERNMENT', 'EDUCATION',
-    ]
-    UNDER_THE_RADAR_INDUSTRIES = [
-        'MANUFACTURING', 'ENERGY', 'LOGISTICS', 'SUPPLY_CHAIN', 'AGRICULTURE',
-        'CONSTRUCTION', 'WATER', 'INDUSTRIAL_AUTOMATION', 'CHEMICALS',
-        'AEROSPACE', 'DEFENSE', 'REAL_ESTATE', 'FOOD', 'MINING',
-        'ENVIRONMENTAL_SERVICES',
-    ]
-
-    # Title/description keyword evidence -> industry. First match wins. These
-    # are hints combined with job content; they never override a poor role match.
-    INDUSTRY_SIGNALS = {
-        'TECHNOLOGY': [
-            'software', 'technology', 'tech ', 'platform', 'cloud', 'saas',
-            'data center', 'internet', 'developer', 'engineering',
-        ],
-        'FINANCE': [
-            'bank', 'financial', 'finance', 'investment', 'asset management',
-            'hedge fund', 'capital', 'credit', 'trading', 'payments', 'wealth',
-            'insurance',
-        ],
-        'HEALTHCARE': [
-            'health', 'medical', 'pharma', 'biotech', 'clinical', 'hospital',
-            'care ', 'wellness', 'diagnostic',
-        ],
-        'CONSULTING': [
-            'consult', 'advisory', 'strategy',
-        ],
-        'RETAIL': [
-            'retail', 'e-commerce', 'ecommerce', 'commerce', 'consumer',
-            'store',
-        ],
-        'INSURANCE': [
-            'insurance', 'underwriting', 'actuarial', 'reinsurance',
-        ],
-        'TELECOMMUNICATIONS': [
-            'telecom', 'telecommunication', 'network', 'wireless', '5g', 'broadband',
-        ],
-        'GOVERNMENT': [
-            'government', 'federal', 'public sector', 'municipal', 'state agency',
-            'agency', 'civic',
-        ],
-        'EDUCATION': [
-            'education', 'university', 'school', 'college', 'campus',
-        ],
-        'MANUFACTURING': [
-            'manufactur', 'industrial', 'factory', 'plant', 'production ',
-            'automotive', 'semiconductor', 'electronics manufacturing',
-        ],
-        'ENERGY': [
-            'energy', 'utilities', 'electric', 'solar', 'renewable', 'power ',
-            'oil', 'gas', 'grid',
-        ],
-        'LOGISTICS': [
-            'logistic', 'transportation', 'shipping', 'freight', 'supply chain',
-            'warehouse', 'distribution', 'fleet', 'delivery',
-        ],
-        'SUPPLY_CHAIN': [
-            'supply chain', 'procurement', 'sourcing', 'inventory',
-        ],
-        'AGRICULTURE': [
-            'agriculture', 'agtech', 'agri', 'farming', 'crop', 'food processing',
-        ],
-        'CONSTRUCTION': [
-            'construction', 'infrastructure', 'real estate development', 'engineering & construction',
-        ],
-        'WATER': [
-            'water', 'wastewater', 'utilities - water',
-        ],
-        'INDUSTRIAL_AUTOMATION': [
-            'automation', 'industrial automation', 'robotics', 'control system',
-            'plc', 'scada',
-        ],
-        'CHEMICALS': [
-            'chemical', 'specialty chemical', 'petrochemical',
-        ],
-        'AEROSPACE': [
-            'aerospace', 'aviation', 'aircraft', 'space',
-        ],
-        'DEFENSE': [
-            'defense', 'defence', 'military', 'intelligence', 'missile',
-            'munitions', 'defense contractor',
-        ],
-        'REAL_ESTATE': [
-            'real estate', 'property', 'facilities', 'asset management real estate',
-        ],
-        'FOOD': [
-            'food', 'food tech', 'restaurants', 'beverage', 'grocery',
-        ],
-        'MINERALS': [
-            'mining', 'minerals', 'metals',
-        ],
-        'ENVIRONMENTAL_SERVICES': [
-            'environmental', 'recycling', 'waste management', 'sustainability',
-        ],
-    }
+    # ---- Industry taxonomy (V2 §6) --------------------------------------
+    # Defined in `config/industries.py`. The pre-V2 list had 24 entries and
+    # was missing most of the sectors §6 specifically names — Medical Devices,
+    # Animal Health, Laboratory/Diagnostics, Utilities, Rail, Ports, Maritime,
+    # Shipbuilding, Packaging, Paper/Pulp, Metrology, Testing/Inspection,
+    # Higher-Ed Research, Waste Management and Building Materials.
+    #
+    # "Under the radar" means *outside the default high-volume tech sectors*.
+    # It is never a claim of low competition (§6).
+    CORE_INDUSTRIES = industries.CORE_KEYS
+    UNDER_THE_RADAR_INDUSTRIES = industries.UNDER_THE_RADAR_KEYS
+    INDUSTRY_SIGNALS = industries.SIGNALS
+    INDUSTRY_COMPANY_KEYWORDS = industries.COMPANY_KEYWORDS
+    INDUSTRY_LABELS = industries.LABELS
+    # Most specific first, so "medical device software" is MEDICAL_DEVICES
+    # rather than TECHNOLOGY.
+    INDUSTRY_MATCH_ORDER = industries.MATCH_ORDER
     DEFAULT_INDUSTRY = 'UNKNOWN'
-
-    # Industry names shown to the user, mapped from the internal label.
-    INDUSTRY_LABELS = {
-        'TECHNOLOGY': 'Technology / Software',
-        'FINANCE': 'Finance / Banking / Fintech',
-        'HEALTHCARE': 'Healthcare / Medical',
-        'CONSULTING': 'Consulting',
-        'RETAIL': 'Retail / Ecommerce',
-        'INSURANCE': 'Insurance',
-        'TELECOMMUNICATIONS': 'Telecommunications',
-        'GOVERNMENT': 'Government',
-        'EDUCATION': 'Education',
-        'MANUFACTURING': 'Manufacturing / Industrial',
-        'ENERGY': 'Energy / Utilities',
-        'LOGISTICS': 'Logistics / Transportation',
-        'SUPPLY_CHAIN': 'Supply Chain',
-        'AGRICULTURE': 'Agriculture / Agtech',
-        'CONSTRUCTION': 'Construction / Infrastructure',
-        'WATER': 'Water / Wastewater',
-        'INDUSTRIAL_AUTOMATION': 'Industrial Automation',
-        'CHEMICALS': 'Chemicals',
-        'AEROSPACE': 'Aerospace',
-        'DEFENSE': 'Defense',
-        'REAL_ESTATE': 'Real Estate / Facilities',
-        'FOOD': 'Food / Food Tech',
-        'MINERALS': 'Mining / Materials',
-        'ENVIRONMENTAL_SERVICES': 'Environmental Services',
-    }
 
     # Industry opportunity weights (aggregated across the live scored pool).
     INDUSTRY_OPPORTUNITY_WEIGHTS = {

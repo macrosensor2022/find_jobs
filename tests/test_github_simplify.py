@@ -44,12 +44,17 @@ class TestGithubSimplify(unittest.TestCase):
         item = dict(SAMPLE, title='Senior Data Engineer')
         self.assertIsNone(self.scraper.parse_job_listing(item))
 
-    def test_drops_excluded_west_coast(self):
+    def test_drops_excluded_state_when_one_is_configured(self):
+        """The per-source exclusion still works when the user sets one.
+
+        V2 clears the default exclusion list (it used to be CA/WA/OR for every
+        search), so the exclusion has to be set explicitly here.
+        """
+        self.scraper.excluded_states = ['CA']
         item = dict(SAMPLE, locations=['San Francisco, CA'])
         self.assertIsNone(self.scraper.parse_job_listing(item))
 
-    def test_keeps_west_coast_when_exclusion_cleared(self):
-        self.scraper.excluded_states = []
+    def test_keeps_west_coast_by_default(self):
         item = dict(SAMPLE, locations=['San Francisco, CA'])
         job = self.scraper.parse_job_listing(item)
         self.assertIsNotNone(job)

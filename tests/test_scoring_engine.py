@@ -31,8 +31,15 @@ class TestRoleClassifier(unittest.TestCase):
         self.assertEqual(result['tier'], 1)
         self.assertGreaterEqual(result['score'], 90)
 
-    def test_tier2_data_engineer(self):
-        self.assertEqual(classify_role('Data Engineer')['tier'], 2)
+    def test_data_engineer_is_a_priority_tier(self):
+        """Data Engineering is fit_priority 1 under the V2 taxonomy.
+
+        It was tier 2 when tiers were a hand-written data-only list. Tier is
+        now derived from `careers.fit_priority`, where the lanes with
+        documented production evidence (DE / BI / Database) are tier 1 and the
+        lanes with lighter evidence (SWE / AI / ML / Cloud) are tier 2.
+        """
+        self.assertEqual(classify_role('Data Engineer')['tier'], 1)
 
     def test_tier3_data_scientist_ranked_below_tier1(self):
         tier1 = classify_role('Data Analyst')['score']
@@ -45,15 +52,50 @@ class TestRoleClassifier(unittest.TestCase):
         self.assertLess(result['score'], 20)
         self.assertTrue(result['reasons'])
 
-    def test_pure_swe_titles_not_tiered(self):
-        for title in ('Growth Engineer', 'Backend Engineer', 'Software Engineer'):
-            result = classify_role(title)
-            self.assertIsNone(result['tier'], msg=title)
-            self.assertTrue(result['avoid'] or result['tier'] is None, msg=title)
+    def test_software_titles_are_now_target_families(self):
+        """V2 §3 makes Software Engineering a primary family.
+
+        This test previously asserted the opposite — that SWE titles get
+        `tier = None`. That assertion encoded the product's single biggest
+        defect: `Config.ROLE_AVOID` contained the literal string
+        'software engineer', so a fresh `Software Engineer I` posting was
+        marked ineligible and dropped before it was ever stored. Measured on
+        the live engine, the `ats` source rejected 133 of 190 discovered
+        postings as ineligible per run for this reason.
+        """
+        for title in ('Backend Engineer', 'Software Engineer',
+                      'Software Engineer I', 'Cloud Engineer',
+                      'DevOps Engineer', 'AI Engineer',
+                      'Business Systems Analyst'):
+            with self.subTest(title=title):
+                result = classify_role(title)
+                self.assertIsNotNone(
+                    result['tier'],
+                    f'{title} must classify into a target family; a NULL tier '
+                    'is filtered out of every view by realistic_filters',
+                )
+                self.assertFalse(result['avoid'], title)
+
+    def test_off_target_titles_are_still_avoided(self):
+        """Widening the taxonomy must not admit roles with no profile evidence."""
+        for title in ('Growth Engineer', 'Frontend Engineer',
+                      'iOS Developer', 'Salesforce Developer',
+                      'Mechanical Engineer', 'Sales Engineer'):
+            with self.subTest(title=title):
+                result = classify_role(title)
+                self.assertTrue(result['avoid'], title)
+                self.assertIsNone(result['tier'], title)
+
     def test_senior_title_penalized_not_reclassified(self):
+        """Seniority is a *level* problem, not a role problem.
+
+        The family still resolves — so the reason shown to the user is "wrong
+        level" rather than "wrong role" — but the score drops.
+        """
         result = classify_role('Senior Data Engineer')
-        self.assertEqual(result['tier'], 2)
+        self.assertEqual(result['tier'], 1)
         self.assertEqual(result['seniority'], 'senior')
+        self.assertFalse(result['avoid'], 'senior is a level, not an avoid')
         self.assertLess(result['score'], classify_role('Data Engineer')['score'])
 
     def test_inexact_title_still_classified(self):
@@ -267,9 +309,28 @@ class TestLocation(unittest.TestCase):
         self.assertEqual(result['score'], 100.0)
 
     def test_excluded_state(self):
-        result = score_location('San Francisco, CA', state='CA')
+        """An explicitly excluded state scores low and says why.
+
+        The exclusion list is empty by default in V2. It used to be
+        ['CA', 'WA', 'OR'] applied to every search, which removed a large
+        share of the AI/ML and software postings that V2 adds as target
+        families — so the default is permissive and the *mechanism* is what
+        this test pins.
+        """
+        result = score_location(
+            'San Francisco, CA', state='CA',
+            preferences={'excluded_states': ['CA']},
+        )
         self.assertLess(result['score'], 30)
         self.assertTrue(result['risks'])
+        self.assertIn('CA', result['risks'][0])
+
+    def test_no_state_is_excluded_by_default(self):
+        """The default configuration must not silently drop a whole coast."""
+        from config.settings import Config
+        self.assertEqual(Config.EXCLUDED_STATES, [])
+        result = score_location('San Francisco, CA', state='CA')
+        self.assertGreater(result['score'], 30)
 
     def test_remote_us(self):
         result = score_location('Remote - US', state='REMOTE')
@@ -551,7 +612,11 @@ class TestRoleFamily(unittest.TestCase):
             'Automation Engineer',
             'Build Python and SQL workflows orchestrated with Azure Functions',
         )
-        self.assertEqual(result['family'], 'DATA_AUTOMATION')
+        # DATA_AUTOMATION folded into DATA_ENGINEERING in V2 (see
+        # role_family.LEGACY_FAMILY_ALIASES). The behaviour this test protects
+        # is unchanged: data-flavoured automation is a target lane, and its
+        # orchestration signals must not be lost in the merge.
+        self.assertEqual(result['family'], 'DATA_ENGINEERING')
 
     def test_data_automation_qa_only_guard(self):
         self.assertFalse(is_data_automation('DATA_AUTOMATION', 'Selenium test cases'))

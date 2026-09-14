@@ -3,7 +3,9 @@
 from datetime import datetime, timezone
 
 from config.settings import Config
+from services.discovery_score import evaluate_discovery
 from services.golden import golden_opportunity_score
+from services.hidden_role import evaluate_hidden_role
 from services.matching import evaluate_job
 from services.opportunity import evaluate_opportunity
 from services.priority import (application_effort, application_priority,
@@ -46,12 +48,51 @@ def score_job(job, profile_skills=None, watchlist=None, weights=None,
     opportunity = evaluate_opportunity(job, match_result=match, watchlist=watchlist,
                                        weights=opportunity_weights)
     quality = evaluate_quality(job)
+
+    # V2 §15 — three scores that stay separate from candidate match.
+    #
+    # `final_score` deliberately blends ONLY candidate match and opportunity
+    # (moderated by quality). Hidden Role and Discovery are not in it: one
+    # measures how easy the job was to overlook and the other how hard it was
+    # to find, and neither is evidence that the candidate suits the role.
+    # They reach the ranking through `application_priority`, capped and gated
+    # on candidate fit.
+    hidden_role = evaluate_hidden_role(
+        family_result=match.get('role_family'),
+        skills_matrix=match.get('skills_matrix'),
+    )
+    discovery = evaluate_discovery(
+        source=_get('source'),
+        title=_get('title'),
+        source_count=_get('source_count'),
+        industry=_get('industry'),
+        under_the_radar=_get('under_the_radar'),
+        location=_get('location'),
+        worksite_state=_get('worksite_state'),
+        is_remote=_get('is_remote'),
+    )
+
     final = final_score(match['score'], opportunity['score'], quality['score'])
 
     # Phase 2 — application priority + recommendation (a recommendation to
     # spend time, never a claim of likely interview).
-    priority = application_priority(match, opportunity, quality['score'], job)
-    recommendation = recommendation_for(priority)
+    priority_detail = application_priority(
+        match, opportunity, quality['score'], job,
+        hidden_role=hidden_role, discovery=discovery,
+        measured_weight=match.get('measured_weight'), explain=True,
+    )
+    priority = priority_detail['score']
+    # The confidence clamp: a posting we could not read is held at REVIEW in
+    # both directions. LOW PRIORITY / SKIP would assert a poor fit and
+    # APPLY NOW / HIGH PRIORITY would recommend applying, and we have evidence
+    # for neither. The numeric priority score is untouched and still orders
+    # the list.
+    recommendation = recommendation_for(
+        priority, confident=priority_detail['confident'],
+    )
+    priority_detail['band_clamped'] = (
+        recommendation['action'] != recommendation_for(priority)['action']
+    )
 
     # Phase 9 — application readiness. The caller may pass profile context via
     # the `profile` kwarg; when absent the resume availability check is simply
@@ -80,6 +121,11 @@ def score_job(job, profile_skills=None, watchlist=None, weights=None,
         'candidate_match_score': match['score'],
         'opportunity_score': opportunity['score'],
         'job_quality_score': quality['score'],
+        'hidden_role_score': hidden_role['score'],
+        'discovery_score': discovery['score'],
+        'match_confidence': match.get('confidence'),
+        'match_measured_weight': match.get('measured_weight'),
+        'priority_mode': priority_detail['mode'],
         'final_score': final,
         'golden_opportunity_score': golden_result['score'],
         'application_priority_score': priority,
@@ -95,6 +141,9 @@ def score_job(job, profile_skills=None, watchlist=None, weights=None,
         'recommendation': recommendation,
         'freshness': opportunity['freshness'],
         'golden': golden_result,
+        'hidden_role': hidden_role,
+        'discovery': discovery,
+        'priority_detail': priority_detail,
         'scored_at': (now or datetime.now(timezone.utc)),
     }
 
@@ -163,6 +212,44 @@ def apply_to_model(job_model, result):
     job_model.hidden_fit = bool(family.get('hidden_fit'))
     if job_model.role_family and not job_model.match_reasons:
         job_model.match_reasons = json.dumps(family.get('reasons') or [])
+
+    # ---- V2 §15 — Hidden Role + Discovery, stored as their own scores ----
+    # Kept out of final_score on purpose (see score_job). Persisted with their
+    # breakdowns so a card can explain the number instead of asserting it.
+    hidden = result.get('hidden_role') or {}
+    job_model.hidden_role_score = hidden.get('score')
+    job_model.hidden_role_breakdown = json.dumps({
+        'breakdown': hidden.get('breakdown'),
+        'weights': hidden.get('weights'),
+        'reasons': hidden.get('reasons'),
+        'summary': hidden.get('summary'),
+    }) if hidden else None
+    job_model.hidden_role_reason = hidden.get('summary')
+
+    discovery = result.get('discovery') or {}
+    job_model.discovery_score = discovery.get('score')
+    job_model.discovery_breakdown = json.dumps({
+        'breakdown': discovery.get('breakdown'),
+        'weights': discovery.get('weights'),
+        'reasons': discovery.get('reasons'),
+    }) if discovery else None
+
+    # Why the priority score came out the way it did — the component split,
+    # including whether the hidden/discovery bonuses were gated off by a low
+    # candidate match.
+    priority_detail = result.get('priority_detail') or {}
+    job_model.priority_breakdown = (
+        json.dumps(priority_detail) if priority_detail else None
+    )
+
+    # How much of the score could actually be measured. 90% of stored jobs
+    # have descriptions too thin to check requirements, which pins their match
+    # score into a narrow band — storing the confidence makes that visible
+    # instead of leaving the compression unexplained.
+    job_model.match_confidence = result.get('match_confidence')
+    # How much of the match score rested on evidence. Drives the priority
+    # blend and the honesty floor, so it is stored for debuggability.
+    job_model.match_measured_weight = result.get('match_measured_weight')
     sm = (result.get('match') or {}).get('skills_matrix') or {}
     if sm.get('matrix'):
         job_model.skill_gap_matrix = json.dumps(sm['matrix'])

@@ -45,6 +45,153 @@ These encode bugs that were fixed and must not come back.
 10. **One switch per source.** NUWorks is `NUWORKS_ENABLED` everywhere
     (registry, `init_nuworks`, `/api/nuworks`); `ENABLE_NUWORKS` is an accepted
     alias that resolves to the same attribute.
+11. **Lifecycle status is derived, never authored.** `services/lifecycle.py` is
+    the single definition of `ACTIVE` / `CLOSED` / `STALE` /
+    `NEEDS_VERIFICATION`. Precedence is CLOSED (dead apply URL) > STALE (age) >
+    NEEDS_VERIFICATION > ACTIVE, so a posting from this morning with a dead
+    link is closed, and a verified posting past `MAX_JOB_AGE_DAYS` is still
+    stale. An unchecked link is **never** ACTIVE — absence of evidence is not
+    evidence the job is live. Like `freshness_bucket`, the stored
+    `lifecycle_status` column is for SQL filtering and goes stale as time
+    passes; read paths use `Job.live_lifecycle_status()`, and
+    `refresh_lifecycle` rebuilds it at startup, post-scrape and from
+    `rescore_all.py`. `HIDDEN_BY_DEFAULT` (CLOSED, STALE) drops out of the
+    default views but is **retained in the database** — deleting it would
+    destroy the `first_seen` history that keeps "newly discovered" honest.
+12. **The four scores stay separate.** `candidate_match_score` (fit),
+    `opportunity_score` (attractiveness), `hidden_role_score` (§5: would I
+    have missed it) and `discovery_score` (§15: how hard to find). Rules:
+    `final_score` blends **only** match x opportunity x quality — hidden role
+    and discovery are deliberately not in it. `services/discovery_score.py`
+    takes no fit input at all (no match score, skills, education, profile,
+    salary, applicant count) and a test asserts its signature stays that way,
+    because if fit leaked in every consumer of both would double-count it.
+    Hidden role and discovery reach the ranking only through
+    `priority.bonus_for`, capped (`PRIORITY_HIDDEN_BONUS_MAX` 6,
+    `PRIORITY_DISCOVERY_BONUS_MAX` 4) and gated on
+    `PRIORITY_BONUS_MIN_MATCH` (55) so an obscure job with a weak fit can
+    never climb the queue.
+13. **`role_family.title_is_obvious` is the one authority for "would an
+    ordinary seeker search this title".** Both the Hidden Role and Discovery
+    scores consume it. When they each derived it locally they disagreed, and
+    §5's flagship example ("Business Systems Analyst") came out obvious for
+    one and obscure for the other. It is a *derived* rule (discipline words +
+    an explicit allowlist), not a hand list: the previous 31-entry allowlist
+    was missing 51 of the 121 taxonomy titles, which scored real postings like
+    "AI Research Engineer" at 92/100 as hidden roles.
+14. **Priority bands are the five in §17** — `APPLY NOW` / `HIGH PRIORITY` /
+    `REVIEW` / `LOW PRIORITY` / `SKIP`. `priority.canonical_action` maps the
+    pre-V2 stored values (`APPLY`->`HIGH PRIORITY`, `WATCH`->`REVIEW`) so rows
+    scored by the four-band engine keep rendering; `Job.to_dict` serves the
+    canonical value. Adding a band means updating `ACTIONS`, `_BAND_META`,
+    the `RECOMMENDATION_UI` map in `app.js` and a `.rec-badge` CSS tone.
+15. **Priority uses a confidence-aware blend.** `matching.evaluate_job`
+    reports `measured_weight` — the share of the match weight that rested on
+    something actually observed (`role`+`location` = 0.15 with no usable
+    description; ~0.95 with one). `priority.blend_for` picks
+    `PRIORITY_BLEND_CONFIDENT` at/above `PRIORITY_CONFIDENCE_MIN_WEIGHT`
+    (0.50) and `PRIORITY_BLEND_LOW_CONFIDENCE` below it, shifting weight off
+    candidate fit and onto posting freshness and discovery — signals known for
+    every job. Both blends must sum to 1.0. Reason: the five text-dependent
+    dimensions hold 0.85 of the match weight and all clamp to 50 without a
+    description, pinning 90% of stored jobs to `42.5 + 0.10*role +
+    0.05*location` (a 53-58 band, 132 of 279 on exactly 58). Inflating those
+    scores would fabricate confidence, so the match score is left alone and
+    the ranking adapts instead. Discovery has **zero** weight in the confident
+    blend and is no longer a standalone bonus
+    (`PRIORITY_DISCOVERY_BONUS_MAX` is 0) — it would otherwise be counted
+    twice.
+16. **The confidence clamp is symmetric: a provisional posting renders as
+    `REVIEW`, nothing else.** Both extremes are claims that need evidence.
+    `LOW PRIORITY`/`SKIP` assert a poor target; `APPLY NOW`/`HIGH PRIORITY`
+    recommend applying. A posting with no usable description has had neither
+    its requirements, skills nor seniority checked, yet can reach `APPLY NOW`
+    numerically on freshness and opportunity alone — two live jobs were
+    sitting in `HIGH PRIORITY` that way. `recommendation_for(score,
+    confident=False)` therefore returns `REVIEW` for every score, with a
+    direction-specific reason, while the **numeric priority score is
+    untouched and still orders the list**. Same rule as unknown sponsorship
+    staying `unknown` and an unchecked apply URL staying
+    `NEEDS_VERIFICATION`. Consequence: on the current pool `LOW PRIORITY` and
+    `SKIP` are **empty** and 92% of jobs are `REVIEW` — correct, and the
+    briefing reports `scoring_confidence.provisional` so the UI says why.
+    `confident=None` (default) applies no clamp, keeping older callers intact.
+    `priority.clamped_band` reports whether the clamp changed the band.
+17. **Signal and title matching is token/phrase aware, never substring.**
+    `role_family._signal_hits`, `_title_family`, `_is_qa_only` and
+    `discovery_score.title_obviousness_score` all go through
+    `text_utils.word_present`. Plain `s in text` matched short signals inside
+    unrelated words and gave career families to cleaners and accountants:
+    `git` matched "SimplifyJobs Git**Hub**" in every github_newgrad stub
+    description (classifying 16 visible postings as Software Engineering),
+    `ssis` matched "a**ssis**tant", `aws` matched "l**aws**", `rag` matched
+    "ave**rag**e". 191 stored rows carried the wrong family. `word_present`
+    anchors on non-alphanumeric boundaries and still handles multi-word
+    phrases, separator variants ("power-bi") and trailing plurals ("data
+    pipelines"). `tests/test_scoring_engine` had pinned this bug class for the
+    skills extractor since before V2 — the family classifier simply bypassed
+    it. Adding a short signal or title to the taxonomy is safe now, but check
+    it against `test_phase4_corrections`.
+18. **Freshness has two vocabularies and they are not interchangeable.**
+    `Config.FRESHNESS_BUCKETS` (hot/fresh/recent/aging/old/stale, 6h-14d) feeds
+    the opportunity score — changing it changes scoring. The §11 display
+    categories (`NEW` <=7d / `RECENT` 8-14d / `AGING` 15-30d / `STALE` >30d /
+    `UNKNOWN`) live in `services/freshness.CATEGORY_*` and exist only for the
+    dashboard. Both derive from `date_posted` and nothing else; a posting with
+    no date is `UNKNOWN` in both, never a band.
+19. **The dashboard leads with NEW + RECENT and says what it left out.**
+    `services/dashboard.build_dashboard` defaults to
+    `freshness.DEFAULT_CATEGORIES` and reports `scope.excluded_by_scope` plus
+    `lifecycle` counts, so hiding the rest of the pool is always visible
+    rather than silent. Sections reuse `briefing.realistic_filters`, so
+    Today / the dashboard / the Jobs list cannot disagree about what is
+    applyable, and CLOSED / STALE are excluded in exactly one place.
+20. **`/api/jobs` history must stay reachable in one parameter.** Three
+    independent gates (`lifecycle_status`, `is_expired`, `is_hidden`) each
+    filtered CLOSED/STALE, so asking for them returned nothing. `wants_inactive`
+    is computed once from the request and relaxes the expiry gate when the
+    caller explicitly asks for a hidden-by-default lifecycle status or the
+    STALE freshness category. `is_hidden` stays separate — that is "the user
+    dismissed it", a different concept.
+21. **A provisional job is never dressed up as an assessed one.**
+    `Job.to_dict()['match_is_provisional']` is deliberately **tri-state**:
+    `True` provisional, `False` assessed, `None` never re-scored. Returning
+    `False` for an unscored row made it render as assessed. The card shows
+    three distinct chips (`prov-yes` / `prov-no` / `prov-unknown`) and a
+    dashed left border for provisional, so §4 holds visually and not just in
+    the payload.
+22. **Every score shown on a card carries its explanation.** A `hidden_role_score`
+    with no reason (127 of 142 rows had one) is exactly the unsupported claim
+    the product forbids — `hidden_role.evaluate_hidden_role` now sets a summary
+    whenever the score is above zero, including the cross-family case.
+23. **Industry evidence has to be specific, and UNKNOWN beats a guess.**
+    Two protections in `services/industry`, both from measured false
+    positives:
+    (a) `signal_present` uses `word_present`, so a signal cannot match inside
+    another word — `ore` in "m*ore*"/"c*ore*"/"bef*ore*" had put 79 postings
+    (Deloitte, TikTok, Yum! Brands) in *Mining / Materials*, and 242 of 809
+    rows carried the wrong industry;
+    (b) `industries.NEGATIVE_CONTEXTS` blanks phrases where a real word does
+    not mean its sector — "data mining" is not mining, "bank partnerships" in
+    a benefits list is not banking. `NEGATIVE_COMPANY_CONTEXTS` does the same
+    for company names ("Goodwill Industries" is a charity).
+    Generic words are simply **not configured as signals**: `internet`,
+    `saas`, `campus`, `payments`, `plant`, `grid`, `network`, `agency` were
+    each removed or narrowed to a phrase after mislabelling real employers
+    (an "internet costs" reimbursement made Allstate a Technology company;
+    "Campus Data Engineer Intern" made Jump Trading an Education employer).
+    Short *domain acronyms* — `plc`, `hl7`, `lims`, `itar`, `reit`, `iiot`,
+    `ltl` — are deliberately kept: they are unambiguous jargon and safe behind
+    word boundaries. Length is not the risk; **genericness** is.
+    When the evidence does not hold up, the answer is `UNKNOWN` with empty
+    `evidence` — never a plausible-looking industry.
+24. **Every ATS board slug must resolve.** A 404 board returns zero jobs from
+    inside a source reporting `success`, which is how five dead slugs went
+    unnoticed. `AtsBoardScraper.health_summary()` / `failure_message()` report
+    per-board outcomes into `SourceRun.message` even on an otherwise
+    successful run, and `scripts/verify_ats_boards.py` checks the configured
+    list. Never invent a replacement slug — verify it against the live API or
+    remove the board.
 
 ## Architecture (services/)
 
@@ -52,10 +199,15 @@ These encode bugs that were fixed and must not come back.
 - `services/rescore.py` is the single **re**scoring path — the CLI script, the app's startup task, and any backfill all go through `rescore_jobs`. Adding a scored field means adding it to `needs_rescore` too, or existing rows silently keep NULL.
 - `services/briefing.py` — `today_rank_score` (Today's ordering: freshness × relevance × actionability, deliberately *not* `ORDER BY final_score`), `realistic_filters` (age measured on `date_posted` against a cutoff computed now), `source_metrics` (per-source health covering every registered source, not just ones that ran).
 - `services/maintenance.py` — `refresh_freshness`, `backfill_seen_timestamps`, `live_freshness`.
+- `services/lifecycle.py` — canonical `ACTIVE`/`CLOSED`/`STALE`/`NEEDS_VERIFICATION`; `refresh_lifecycle` rebuilds the stored column.
 - `services/source_health.py` — enablement + health labels. `STATUS_EMPTY` ("ran, found nothing") is deliberately distinct from `STATUS_DISABLED` and `STATUS_FAILED`.
 - `services/application_sync.py` — `Application` is canonical; `Job.application_status` / `is_applied` / `applied_date` are derived. Every status write goes through `sync_job_from_application` or `sync_application_from_job`.
 - `services/verification.py` — `verify_url` returns verified / dead / blocked / redirected / unverified / unknown. Only `verified` is in `APPLYABLE_STATUSES`.
-- `services/priority.py` — `recommendation_for` returns **uppercase** actions (`APPLY NOW`/`APPLY`/`WATCH`/`SKIP`); `application_readiness` caps at 94; `application_effort` returns band strings (`5-10 min` … `40+ min`) or `None`.
+- `services/priority.py` — `recommendation_for` returns **uppercase** actions, five of them (`APPLY NOW`/`HIGH PRIORITY`/`REVIEW`/`LOW PRIORITY`/`SKIP`); `canonical_action` resolves pre-V2 values; `bonus_for` applies the capped, fit-gated hidden/discovery nudges; `application_priority(..., explain=True)` returns the component split; `application_readiness` caps at 94; `application_effort` returns band strings (`5-10 min` … `40+ min`) or `None`.
+- `services/matching.py` — also reports `measured`, `measured_weight` and `has_description`; an unknown `authorization` is dropped from the weighted average rather than averaged in as a dead neutral 50.
+- `services/hidden_role.py` — §5/§15 Hidden Role Score from title mismatch, responsibility overlap, transferable skills and career pathway. An obvious title scores **0** by definition. `transferable_skills` returns `None` (weight redistributed) rather than 0 when the description is too thin to judge.
+- `services/discovery_score.py` — §15 Discovery Score from source directness, title obviousness, source breadth, industry obscurity and market obscurity. No fit input by construction; unknowns score neutral (50), never favourable.
+- `services/dashboard.py` — Phase 5 read model: `build_dashboard` (five priority sections + scope), `family_counts`, `freshness_counts`, `lifecycle_counts`. Read-only; never writes or rescores.
 - `services/role_family.py` — `classify_family` → 7 families incl. `DATA_AUTOMATION` + `hidden_fit`; `is_data_automation` excludes QA-only (Selenium) roles.
 - `services/skill_gaps.py` — `skill_gap_matrix(job)` returns `MATCHED`/`PARTIAL`/`MISSING`. Requires description ≥ `Config.MIN_DESCRIPTION_CHARS` (200) or returns a thin-description note.
 - `services/analytics.py` — `build_analytics`, `employer_radar`, `search_health`. Use `from sqlalchemy import case` (not `func.case`).
@@ -74,6 +226,24 @@ These encode bugs that were fixed and must not come back.
 - `Job.to_dict(summary=True)` truncates descriptions for list endpoints; the detail route sends the full text.
 - `backend/models.py::_iso` attaches UTC to naive datetimes before serializing. Without it `new Date()` reads them as local time and every timestamp renders as "Just now".
 - New DB columns go in the column-map in `_migrate_add_columns`; existing rows are not backfilled automatically.
+
+## Frontend (Phase 5)
+
+- Today renders, in order: briefing strip, V3 grid, `#dashScopeBar` (freshness
+  scope + what is excluded), `#familyNav` (all seven families, zero included),
+  `#dashSections` (Apply now / High priority / Review / Hidden gems / Just
+  posted). The old flat ranking survives inside a collapsed
+  `<details class="legacy-top-jobs">` — it was working, so it was kept.
+- Card chips come from single-purpose helpers: `freshnessCategoryChip`,
+  `provisionalChip`, `lifecycleChip`, `familyChip`, `industryChip`,
+  `hiddenRoleChip`, `discoveryChipScore`, `whyRecommended`. Every one degrades
+  to an empty string rather than inventing a value, and
+  `canonicalRecommendation` resolves pre-V2 band names before display.
+- Family / industry dropdowns are populated from `/api/config/careers` at
+  runtime, never hard-coded, so they cannot drift from the taxonomy.
+- `freshnessCategoryChip` shows the coarse band **and** the exact age, so the
+  label is falsifiable. `FRESHNESS_UI` (fine buckets) and
+  `FRESHNESS_CATEGORY_UI` (§11 bands) are both present on purpose.
 
 ## Frontend
 

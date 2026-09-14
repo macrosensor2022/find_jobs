@@ -24,6 +24,8 @@ DIMENSIONS = ('skills', 'responsibilities', 'experience', 'education',
 # job with no description outranks one we can actually verify.
 _TEXT_DEPENDENT = ('skills', 'responsibilities', 'experience', 'education',
                    'authorization')
+#: Judgeable from the title and location string alone — no description needed.
+_ALWAYS_MEASURABLE = ('role', 'location')
 _NEUTRAL = 50.0
 
 
@@ -95,8 +97,42 @@ def evaluate_job(job, profile_skills=None, weights=None, location_prefs=None):
             # title (e.g. "Senior") must keep its penalty.
             dimension_scores[dimension] = min(dimension_scores[dimension], _NEUTRAL)
 
-    total = sum(dimension_scores[d] * weights[d] for d in DIMENSIONS)
+    # ---- Which dimensions did we actually get to measure? ----------------
+    # `role` and `location` are judgeable from the title and location string
+    # alone. The text-dependent five need a real description. `authorization`
+    # needs sponsorship evidence — it resolved to a flat 50 for every stored
+    # job because the E-Verify/LCA evidence files are not loaded, so 5% of the
+    # weight was contributing no ranking information at all.
+    measured = set(_ALWAYS_MEASURABLE)
+    if has_text:
+        measured |= set(_TEXT_DEPENDENT)
+        measured.discard('authorization')
+    if auth['status'] != 'unknown':
+        measured.add('authorization')
+
+    # Dead weight is redistributed over the dimensions that still carry a
+    # signal rather than averaged in as a neutral 50. With `authorization`
+    # unknown this barely moves the number (50 *is* the neutral) — the point
+    # is that a dimension we could not assess stops diluting the rest.
+    #
+    # The text-dependent five stay in the average even when clamped: their
+    # clamped 50 is a deliberate "unknown, assume neutral" statement about a
+    # posting we could not read, and dropping them would let a title-only
+    # match score 100. Only `authorization` is dropped, because it is
+    # unknowable rather than merely unread.
+    scoring_weights = {
+        d: weights[d] for d in DIMENSIONS
+        if d != 'authorization' or 'authorization' in measured
+    }
+    scoring_total = sum(scoring_weights.values()) or 1.0
+    total = sum(dimension_scores[d] * scoring_weights[d]
+                for d in scoring_weights) / scoring_total
     score = int(round(max(0.0, min(100.0, total))))
+
+    # Share of the match weight that rests on something we actually observed.
+    # `services/priority` uses this to decide how much of the ranking to put
+    # on candidate fit versus on signals known for every job.
+    measured_weight = round(sum(weights[d] for d in measured), 4)
 
     reasons, gaps, risks = _explain(skills, resp, exp, edu, role, loc, auth)
     if not has_text:
@@ -127,6 +163,9 @@ def evaluate_job(job, profile_skills=None, weights=None, location_prefs=None):
         'disqualifiers': disqualifiers,
         'weights': weights,
         'breakdown': {d: round(dimension_scores[d], 1) for d in DIMENSIONS},
+        'measured': sorted(measured),
+        'measured_weight': measured_weight,
+        'has_description': has_text,
         'contributions': {
             d: round(dimension_scores[d] * weights[d], 2) for d in DIMENSIONS
         },

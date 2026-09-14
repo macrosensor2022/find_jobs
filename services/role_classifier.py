@@ -35,12 +35,14 @@ _STOPWORDS = {
 }
 
 # Overlap matches must share at least one of these anchors (or full phrase).
-_ROLE_ANCHORS = {
-    'data', 'analytics', 'analytic', 'bi', 'etl', 'elt', 'sql', 'warehouse',
-    'pipeline', 'pipelines', 'ml', 'machine', 'learning', 'intelligence',
-    'quality', 'governance', 'integration', 'scientist', 'nlp', 'spark',
-    'databricks', 'snowflake', 'dbt', 'airflow', 'ssis', 'azure',
-}
+#
+# Derived from the seven career families rather than hand-written, so the
+# anchor set can never drift out of sync with the taxonomy again. The previous
+# hand-written set was data-only and carried the comment "Pure SWE/backend/
+# growth titles without a data anchor never overlap-match" — which is exactly
+# why `Cloud Engineer` and `Business Systems Analyst` classified to tier None
+# and disappeared from every view.
+_ROLE_ANCHORS = Config.CAREER_ANCHOR_TOKENS
 
 
 def detect_seniority(title):

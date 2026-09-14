@@ -24,6 +24,7 @@ from backend.app import app  # noqa: E402  (initializes db + migrations)
 from backend.models import (  # noqa: E402
     Job, Preference, WatchlistCompany, db,
 )
+from services.lifecycle import refresh_lifecycle  # noqa: E402
 from services.maintenance import refresh_freshness  # noqa: E402
 from services.rescore import rescore_jobs  # noqa: E402
 
@@ -67,6 +68,7 @@ def main():
 
         # Freshness is a function of *now*, so refresh it in the same pass.
         print('Refreshing freshness...', refresh_freshness(db.session))
+        print('Refreshing lifecycle...', refresh_lifecycle(db.session, Job))
 
         top = (
             Job.query.filter(Job.is_hidden.is_(False), Job.is_expired.is_(False))

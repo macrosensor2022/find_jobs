@@ -247,6 +247,16 @@ def _migrate_add_columns(engine):
             'readiness_breakdown':         'TEXT',
             'skill_gap_matrix':            'TEXT',
             'hidden_fit':                  'BOOLEAN DEFAULT 0',
+            'lifecycle_status':            'VARCHAR(20)',
+            # V2 §15 — hidden role + discovery scores and their explanations
+            'hidden_role_score':           'INTEGER',
+            'hidden_role_reason':          'TEXT',
+            'hidden_role_breakdown':       'TEXT',
+            'discovery_score':             'INTEGER',
+            'discovery_breakdown':         'TEXT',
+            'priority_breakdown':          'TEXT',
+            'match_confidence':            'VARCHAR(8)',
+            'match_measured_weight':       'FLOAT',
             # V3 — Industry + golden + contact intelligence
             'industry':                 'VARCHAR(64)',
             'industry_label':           'VARCHAR(128)',
@@ -587,9 +597,14 @@ with app.app_context():
             or os.getenv('JOBTRACKER_DISABLE_STARTUP_TASKS') == '1'):
         try:
             from services.application_sync import reconcile_all
+            from services.lifecycle import refresh_lifecycle
             from services.maintenance import backfill_seen_timestamps, refresh_freshness
             backfill_seen_timestamps(db.session)
             refresh_freshness(db.session)
+            # Lifecycle status is also a function of *now* — a job that was
+            # ACTIVE when the process last ran may have aged into STALE while
+            # it was stopped.
+            refresh_lifecycle(db.session, Job)
             # Repair any job/application state that diverged before the sync
             # existed. Applications win; nothing the user recorded is dropped.
             reconcile_all(db.session, Job, Application)
@@ -772,6 +787,140 @@ def get_jobs():
         if buckets:
             query = query.filter(Job.freshness_bucket.in_(buckets))
 
+    # ---- Phase 5 dashboard filters (§7) -----------------------------------
+    # §9: CLOSED and STALE stay out of the default active dashboard but must
+    # remain reachable for history. Asking for them explicitly used to return
+    # nothing, because three independent gates (`lifecycle_status`,
+    # `is_expired`, `is_hidden`) each filtered them and the caller had to
+    # disable all three. An explicit request now implies the first two.
+    _requested_lifecycle = {
+        v.strip().upper()
+        for v in (request.args.get('lifecycle_status') or '').split(',')
+        if v.strip()
+    }
+    _requested_categories = {
+        v.strip().upper()
+        for v in (request.args.get('freshness_category') or '').split(',')
+        if v.strip()
+    }
+    wants_inactive = (
+        request.args.get('include_inactive') == 'true'
+        or bool(_requested_lifecycle & {'CLOSED', 'STALE'})
+        or 'STALE' in _requested_categories
+    )
+
+    # Career family. Accepts current keys and resolves the pre-V2 stored
+    # aliases too, so filtering "Machine Learning" also returns the rows still
+    # carrying 'AI_DATA'.
+    career_family = request.args.get('career_family')
+    if career_family:
+        from services.role_family import expand_family_values
+
+        wanted = [f.strip().upper() for f in career_family.split(',') if f.strip()]
+        values = expand_family_values(wanted)
+        if values:
+            query = query.filter(Job.role_family.in_(values))
+
+    industry = request.args.get('industry')
+    if industry:
+        wanted = [i.strip().upper() for i in industry.split(',') if i.strip()]
+        if wanted:
+            query = query.filter(Job.industry.in_(wanted))
+
+    if request.args.get('under_the_radar') == 'true':
+        query = query.filter(Job.under_the_radar.is_(True))
+
+    # remote=remote|hybrid|onsite|any — read from the classified remote_type,
+    # never guessed from the location string here.
+    remote = request.args.get('remote')
+    if remote and remote != 'any':
+        wanted = [r.strip().lower() for r in remote.split(',') if r.strip()]
+        if wanted:
+            query = query.filter(Job.remote_type.in_(wanted))
+
+    # Match confidence: 'assessed' means enough of the posting was readable to
+    # rate fit; 'provisional' means it was not. Rows scored before
+    # `match_measured_weight` existed are NULL and count as neither.
+    confidence = request.args.get('match_confidence')
+    if confidence == 'assessed':
+        query = query.filter(
+            Job.match_measured_weight >= Config.PRIORITY_CONFIDENCE_MIN_WEIGHT
+        )
+    elif confidence == 'provisional':
+        query = query.filter(
+            Job.match_measured_weight.isnot(None),
+            Job.match_measured_weight < Config.PRIORITY_CONFIDENCE_MIN_WEIGHT,
+        )
+
+    # Employment type. Matches the stored job_type loosely because sources
+    # spell it differently ('full-time', 'Full Time', 'FULLTIME').
+    if request.args.get('full_time_only') == 'true':
+        query = query.filter(
+            db.or_(
+                Job.job_type.ilike('%full%'),
+                Job.job_type.is_(None),
+            )
+        )
+
+    # Hidden gems — a real hidden-role score, not just the boolean flag.
+    if request.args.get('hidden_gems') == 'true':
+        min_hidden = request.args.get('min_hidden_role', type=int) or 1
+        query = query.filter(Job.hidden_role_score >= min_hidden)
+
+    min_discovery = request.args.get('min_discovery', type=int)
+    if min_discovery is not None:
+        query = query.filter(Job.discovery_score >= min_discovery)
+
+    # Lifecycle status (§9). CLOSED and STALE stay out of the default view but
+    # remain reachable by asking for them explicitly.
+    if _requested_lifecycle:
+        query = query.filter(Job.lifecycle_status.in_(sorted(_requested_lifecycle)))
+    if not _requested_lifecycle and not wants_inactive:
+        from services import lifecycle as lifecycle_service
+
+        query = query.filter(
+            db.or_(
+                Job.lifecycle_status.is_(None),
+                Job.lifecycle_status.notin_(lifecycle_service.HIDDEN_BY_DEFAULT),
+            )
+        )
+
+    # §11 display categories. Defaults to everything; the dashboard asks for
+    # NEW,RECENT explicitly (§8) rather than having it hard-coded here.
+    # Boundaries mirror `freshness.category_for` exactly:
+    #   NEW <=7d | RECENT 7-14d | AGING 14-30d | STALE >30d | UNKNOWN no date
+    freshness_category = request.args.get('freshness_category')
+    if freshness_category:
+        from services.freshness import (AGING, NEW, RECENT, STALE_CATEGORY,
+                                        UNKNOWN_CATEGORY)
+
+        wanted = {v.strip().upper() for v in freshness_category.split(',') if v.strip()}
+        now = datetime.now(timezone.utc)
+
+        def _ago(days):
+            return now - timedelta(days=days)
+
+        ranges = {
+            NEW: (_ago(7), None),
+            RECENT: (_ago(14), _ago(7)),
+            AGING: (_ago(30), _ago(14)),
+            STALE_CATEGORY: (None, _ago(30)),
+        }
+        clauses = []
+        for name, (floor, ceiling) in ranges.items():
+            if name not in wanted:
+                continue
+            parts = [Job.date_posted.isnot(None)]
+            if floor is not None:
+                parts.append(Job.date_posted >= floor)
+            if ceiling is not None:
+                parts.append(Job.date_posted < ceiling)
+            clauses.append(db.and_(*parts))
+        if UNKNOWN_CATEGORY in wanted:
+            clauses.append(Job.date_posted.is_(None))
+        if clauses:
+            query = query.filter(db.or_(*clauses))
+
     company = request.args.get('company')
     if company:
         query = query.filter(Job.company.ilike(f'%{company}%'))
@@ -786,7 +935,7 @@ def get_jobs():
         query = query.filter(Job.application_url.isnot(None))
 
     include_expired = request.args.get('include_expired', 'false')
-    if include_expired != 'true':
+    if include_expired != 'true' and not wants_inactive:
         query = query.filter(db.or_(Job.is_expired.is_(False), Job.is_expired.is_(None)))
 
     if request.args.get('not_interested') == 'true':
@@ -954,6 +1103,84 @@ def get_briefing():
         realistic=request.args.get('realistic', 'true').lower() != 'false',
     )
     return jsonify(payload)
+
+
+@app.route('/api/dashboard', methods=['GET'])
+def api_dashboard():
+    """The Phase 5 dashboard: career families, priority sections, freshness.
+
+    Defaults to NEW + RECENT active postings (§8). Everything else stays
+    reachable through `freshness_category` / `career_family`, and CLOSED /
+    STALE remain excluded here by `realistic_filters` (§9) while
+    `/api/jobs?lifecycle_status=...` serves history.
+    """
+    from services.dashboard import SECTION_LIMIT, build_dashboard
+
+    categories = request.args.get('freshness_category')
+    families = request.args.get('career_family')
+    limit = min(50, max(1, request.args.get('limit', SECTION_LIMIT, type=int)
+                        or SECTION_LIMIT))
+    payload = build_dashboard(
+        {'Job': Job},
+        freshness_categories=[c.strip().upper()
+                              for c in categories.split(',') if c.strip()]
+        if categories else None,
+        families=[f.strip().upper()
+                  for f in families.split(',') if f.strip()]
+        if families else None,
+        limit=limit,
+        realistic=request.args.get('realistic', 'true') != 'false',
+    )
+    return jsonify(payload)
+
+
+@app.route('/api/config/careers', methods=['GET'])
+def api_config_careers():
+    """Career families, industries and location groups for the filter UI.
+
+    Served from config so the dropdowns cannot drift from the taxonomy the
+    classifier actually uses.
+    """
+    from config import careers, industries, locations
+    from services import freshness as freshness_service
+    from services import lifecycle as lifecycle_service
+    from services import priority as priority_service
+
+    return jsonify({
+        'families': [
+            {'key': key, 'label': careers.label_for(key),
+             'short': careers.CAREER_FAMILIES[key].get('short'),
+             'fit_priority': careers.fit_priority(key)}
+            for key in careers.families()
+        ],
+        'industries': [
+            {'key': key, 'label': industries.label_for(key),
+             'under_the_radar': industries.is_under_the_radar(key)}
+            for key in industries.MATCH_ORDER
+        ],
+        'location_groups': [
+            {'key': key, 'label': locations.label_for(key),
+             'state': locations.state_for(key),
+             'cities': locations.cities_for(key)}
+            for key in locations.groups()
+        ],
+        'freshness_categories': [
+            {'key': key,
+             'label': freshness_service.CATEGORY_LABELS[key],
+             'detail': freshness_service.CATEGORY_DESCRIPTIONS[key],
+             'is_default': key in freshness_service.DEFAULT_CATEGORIES}
+            for key in freshness_service.CATEGORIES
+        ],
+        'priority_bands': list(priority_service.ACTIONS),
+        'lifecycle_statuses': [
+            {'key': status,
+             'label': lifecycle_service.STATUS_LABELS[status],
+             'hidden_by_default': status in lifecycle_service.HIDDEN_BY_DEFAULT}
+            for status in lifecycle_service.STATUSES
+        ],
+        'remote_types': ['remote', 'hybrid', 'onsite', 'unknown'],
+        'sponsorship_statuses': ['green', 'yellow', 'unknown', 'red'],
+    })
 
 
 @app.route('/api/sources/metrics', methods=['GET'])
