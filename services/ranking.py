@@ -87,9 +87,18 @@ def score_job(job, profile_skills=None, watchlist=None, weights=None,
     # APPLY NOW / HIGH PRIORITY would recommend applying, and we have evidence
     # for neither. The numeric priority score is untouched and still orders
     # the list.
+    #
+    # The second clamp is work authorization. `us_eligible` is tri-state:
+    # False only when the posting itself names a worksite outside the US.
+    # "Remote - Spain" used to score 92 on location under the label
+    # "Remote (US)" and land in APPLY NOW; the user is on OPT, so that was
+    # advice they could not act on.
+    us_eligible = (match.get('location') or {}).get('us_eligible')
     recommendation = recommendation_for(
         priority, confident=priority_detail['confident'],
+        us_eligible=us_eligible,
     )
+    priority_detail['us_eligible'] = us_eligible
     priority_detail['band_clamped'] = (
         recommendation['action'] != recommendation_for(priority)['action']
     )

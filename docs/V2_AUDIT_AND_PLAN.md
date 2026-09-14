@@ -287,7 +287,7 @@ Fixing staleness therefore is **not** primarily a freshness-logic problem
 | 4 — Matching | **Done** | `services/hidden_role.py`, `services/discovery_score.py`, five bands, calibration reviewed; 86 new tests |
 | 5 — Dashboard | **Done** | `services/dashboard.py`, `/api/dashboard`, `/api/config/careers`, 10 new filters, extended cards; 66 new tests |
 | 6 — Automation | **Done** | `services/discovery.py`, `services/enrichment.py`, 34 verified boards, Workday support; 73 new tests |
-| 7 — Testing | Ongoing | 801 passing / 5 skipped (baseline was 356) |
+| 7 — Testing | Ongoing | 838 passing / 5 skipped (baseline was 356) |
 
 ### Phase 2 results
 
@@ -585,20 +585,88 @@ Three levers, in order of measured effect:
    131 enriched; 40 refused by tenant WAFs, recorded as `blocked` rather than
    mistaken for absence.
 
-Family supply, Phase 5 start -> now (visible pool):
+Family supply, Phase 5 start -> now (visible pool of 84):
 
-| family | before | after |
-|---|---|---|
-| Software Engineering | 1 | **34** |
-| Machine Learning | 16 | 18 |
-| Data Engineering | 9 | 13 |
-| AI Engineering | 7 | 11 |
-| Analytics / BI | 27 | 20 |
-| Cloud / Infrastructure | 0 | **3** |
-| Database / Data Platform | 0 | 0 |
+| family | before | after Phase 6 | after the work-authorization fix |
+|---|---|---|---|
+| Software Engineering | 1 | 34 | **27** |
+| Analytics / BI | 27 | 20 | 17 |
+| Machine Learning | 16 | 18 | 15 |
+| Data Engineering | 9 | 13 | 13 |
+| AI Engineering | 7 | 11 | 10 |
+| Cloud / Infrastructure | 0 | 3 | **2** |
+| Database / Data Platform | 0 | 0 | 0 |
+
+The third column is lower on purpose: the postings it removes were in Dublin,
+Bengaluru, Toronto and Madrid. See Phase 6.1.
 
 Database/Data Platform is the one gap that did not close, and the reason is
 structural rather than a coverage failure -- see Known limitations.
+
+---
+
+### Phase 6.1 -- work authorization is a location question (2026-09-14)
+
+Widening the funnel surfaced a defect the narrow funnel had hidden. The user
+is on OPT, so a worksite outside the US is not a harder application -- it is a
+different immigration system -- and the location scorer was getting that
+wrong in three separate ways.
+
+**1. Remote laundered the country.** The rule read
+`if non_us and remote_type != 'remote'`, so any posting whose location said
+"remote" skipped the check entirely. `Remote - Spain`, `Remote - Colombia`,
+`Remote - Ireland`, `Remote - Estonia` and `Remote in Canada` each scored
+**92.0 on location under the printed reason "Remote (US)"**. That is a
+fabricated claim about the one attribute the user cannot work around.
+
+**2. The list rejected real US cities.** Non-US detection was 24 bare city and
+country names, evaluated before anything else, so `Vancouver, WA` and
+`Dublin, OH` were rejected at 5.0 with the card reading "Located outside the
+US (vancouver)". `New Mexico` matched `mexico`. `IN-Bengaluru` was a further
+trap in the other direction -- India's country code reads as Indiana.
+
+**3. A 5.0 location score never stopped a band.** Location is one weighted
+input, so Stripe's bare `Bengaluru` posting sat in APPLY NOW at 78.0. Across
+the pool, **45 postings outside the US were in a positive band**, five of them
+APPLY NOW.
+
+The fix answers "is this in the US?" in three states rather than two:
+
+* an explicit US marker -- `, XX`, a spelled state, `United States`, `USA`,
+  `US` -- settles it, and beats any city name;
+* a country or region name is decisive on its own, remote or not;
+* a bare foreign city name decides only when nothing says US and the
+  canonicalizer resolved no US state;
+* and `us_eligible` is **tri-state**. `None` means the posting never said,
+  which is not the same as "no" and clamps nothing.
+
+Postings that list both -- Quora's "Remote in USA, Remote in Canada", Epic's
+"Canada, United Kingdom, United States" -- are not rejected. They really are
+open to US applicants; the other countries become a stated risk instead.
+
+`us_eligible=False` then clamps the positive bands to REVIEW, the same
+mechanism the provisional clamp uses. It is a clamp rather than a push down to
+SKIP because SKIP is a claim about *fit*, which the location does not support.
+Nothing is deleted or hidden: all 903 rows remain, each keeps its numeric
+priority score and ordering, and all 74 non-US postings stay reachable
+through the filters.
+
+Measured after the fix and a full rescore of all 903 rows:
+
+| | before | after |
+|---|---|---|
+| non-US postings in a positive band | 45 | **0** |
+| postings labelled "Remote (US)" that were not | 14 | **0** |
+| US postings wrongly rejected as foreign | 4 | **0** |
+| stored rows | 903 | 903 |
+
+The four wrongly rejected were `Vancouver, WA` (Banfield), `Dublin, OH`
+(OCLC), `Canada, United Kingdom, United States` (Epic Games) and
+`SEA, SF, NY, Toronto` (Stripe) -- the last two being postings that list the
+US alongside somewhere else.
+
+37 regression tests in `tests/test_work_authorization_location.py`, every
+location string taken verbatim from the stored pool.
 
 ---
 

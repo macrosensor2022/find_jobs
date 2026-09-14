@@ -209,7 +209,20 @@ These encode bugs that were fixed and must not come back.
     ordered family-major for the same reason, so a truncating caller still
     covers every lane. This is the bug that left Database and Cloud with one
     job each in a pool of 882; both properties have regression tests.
-27. **Every ATS board slug must resolve.** A 404 board returns zero jobs from
+27. **Work authorization is answered in three states, never two.**
+    `services/location_pref.py` returns `us_eligible` as True / False /
+    **None**, and `None` -- the posting never said -- must not be read as
+    either answer. An explicit US marker (`, XX`, a spelled state,
+    `United States`, `USA`, `US`) beats any city name, which is what keeps
+    `Vancouver, WA` and `Dublin, OH` in the United States. Remote does not
+    launder a country: `Remote - Spain` is Spain, and printing "Remote (US)"
+    on it was a fabricated claim about the one attribute an OPT candidate
+    cannot work around. `us_eligible=False` clamps the positive bands to
+    REVIEW -- a clamp, not a push down to SKIP, because SKIP is a claim about
+    *fit* that a location cannot support. Nothing is hidden or deleted: the
+    numeric priority score is untouched and every posting stays reachable
+    through the filters.
+28. **Every ATS board slug must resolve.** A 404 board returns zero jobs from
     inside a source reporting `success`, which is how five dead slugs went
     unnoticed. `AtsBoardScraper.health_summary()` / `failure_message()` report
     per-board outcomes into `SourceRun.message` even on an otherwise

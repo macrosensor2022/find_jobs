@@ -86,7 +86,7 @@ _NEGATIVE_BANDS = (REC_LOW_PRIORITY, REC_SKIP)
 _POSITIVE_BANDS = (REC_APPLY_NOW, REC_HIGH_PRIORITY)
 
 
-def recommendation_for(priority_score, confident=None):
+def recommendation_for(priority_score, confident=None, us_eligible=None):
     """Map an application-priority score (0-100) to one of five actions.
 
     ``confident=False`` clamps the *band* to ``REVIEW`` in both directions.
@@ -108,6 +108,15 @@ def recommendation_for(priority_score, confident=None):
     sponsorship stays ``unknown``, an unchecked apply URL stays
     ``NEEDS_VERIFICATION``.
 
+    ``us_eligible=False`` clamps the positive bands for the same reason in a
+    different dimension. The user is on OPT, so a worksite outside the US is
+    not a harder application — it is a different immigration system, and
+    "APPLY NOW" on a Bengaluru or Madrid posting is advice the user cannot
+    act on. It is clamped rather than pushed down to SKIP because the
+    posting may still be worth knowing about, and because SKIP is a claim
+    about *fit* that the location alone does not support. ``None`` means the
+    posting never said, which is not the same as "no" and is left alone.
+
     ``confident=None`` (the default) applies no clamp, so every pre-existing
     caller behaves exactly as before.
     """
@@ -124,6 +133,12 @@ def recommendation_for(priority_score, confident=None):
     else:
         action = REC_SKIP
 
+    if us_eligible is False and action in _POSITIVE_BANDS:
+        return _band(
+            REC_REVIEW,
+            'The stated worksite is outside the US — you would need work '
+            'authorization there, so this is not an apply-today target',
+        )
     if confident is False and action in _NEGATIVE_BANDS:
         return _band(
             REC_REVIEW,
@@ -139,10 +154,11 @@ def recommendation_for(priority_score, confident=None):
     return _band(action)
 
 
-def clamped_band(priority_score, confident=None):
-    """``(action, was_clamped)`` — whether the confidence clamp changed it."""
+def clamped_band(priority_score, confident=None, us_eligible=None):
+    """``(action, was_clamped)`` — whether either clamp changed the band."""
     raw = recommendation_for(priority_score)['action']
-    final = recommendation_for(priority_score, confident=confident)['action']
+    final = recommendation_for(priority_score, confident=confident,
+                               us_eligible=us_eligible)['action']
     return final, raw != final
 
 
