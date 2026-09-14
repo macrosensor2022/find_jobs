@@ -286,8 +286,8 @@ Fixing staleness therefore is **not** primarily a freshness-logic problem
 | 3 — Career engine | **Done** | `config/careers.py`, `config/industries.py`, `config/locations.py`; 55 new tests |
 | 4 — Matching | **Done** | `services/hidden_role.py`, `services/discovery_score.py`, five bands, calibration reviewed; 86 new tests |
 | 5 — Dashboard | **Done** | `services/dashboard.py`, `/api/dashboard`, `/api/config/careers`, 10 new filters, extended cards; 66 new tests |
-| 6 — Automation | Not started | Discovery matrix + verified employer boards |
-| 7 — Testing | Ongoing | 727 passing / 5 skipped (baseline was 356) |
+| 6 — Automation | **Done** | `services/discovery.py`, `services/enrichment.py`, 34 verified boards, Workday support; 73 new tests |
+| 7 — Testing | Ongoing | 801 passing / 5 skipped (baseline was 356) |
 
 ### Phase 2 results
 
@@ -546,6 +546,59 @@ boundaries, and verified to still match their own text.
 pinned to the actual text that broke it. Two of them found dead config in the
 audit's own first draft (a negative phrase that could not contain its signal,
 and negative contexts naming signals that no longer exist).
+
+---
+
+### Phase 6 — automated discovery and enrichment (2026-09-14)
+
+**The supply gap was a question we never asked.** The scheduler searched
+`SEARCH_KEYWORDS[:12]` -- twelve hand-written Data Engineering phrases.
+Database/Data Platform and Cloud/Infrastructure had no query terms at all,
+which is the entire reason each showed one job in a pool of 882.
+
+Three levers, in order of measured effect:
+
+1. **Description enrichment.** 689 postings had no usable description. Their
+   text was never missing from the world, only from our copy: they carried
+   real Greenhouse / Lever / Ashby / SmartRecruiters / Workday apply URLs.
+   246 descriptions fetched. Visible assessed jobs went 26 -> 67 and
+   provisional 253 -> 32.
+
+   The uncomfortable part: 93 posting dates were corrected against the
+   employer's own create-time field and **almost all moved older**. A "Junior
+   Data Engineer" the GitHub feed dated 2026-08-18 was first published
+   2020-02-07. The dashboard had been showing years-old requisitions as
+   fresh, so the active pool legitimately shrank.
+
+2. **Employer coverage: 14 -> 34 verified ATS boards.** Every slug probed
+   live before being committed, and kept only after confirming the board
+   carries the lanes we were short on. Industry reach now includes logistics,
+   industrial automation, defense, aerospace, healthcare technology,
+   laboratory, utilities and environmental. ATS discovery went from ~190 jobs
+   per run to 1,468.
+
+3. **Workday.** 265 postings pointed at it -- the insurers, utilities, health
+   systems, manufacturers, universities and food producers whose early-career
+   roles never reach a startup ATS (Auto-Owners in Lansing, AEP in Roanoke,
+   Tyson in Springdale, Mars in North Sioux City, Polaris in Medina). Its CXS
+   detail endpoint carries the full description and a real `startDate`.
+   131 enriched; 40 refused by tenant WAFs, recorded as `blocked` rather than
+   mistaken for absence.
+
+Family supply, Phase 5 start -> now (visible pool):
+
+| family | before | after |
+|---|---|---|
+| Software Engineering | 1 | **34** |
+| Machine Learning | 16 | 18 |
+| Data Engineering | 9 | 13 |
+| AI Engineering | 7 | 11 |
+| Analytics / BI | 27 | 20 |
+| Cloud / Infrastructure | 0 | **3** |
+| Database / Data Platform | 0 | 0 |
+
+Database/Data Platform is the one gap that did not close, and the reason is
+structural rather than a coverage failure -- see Known limitations.
 
 ---
 

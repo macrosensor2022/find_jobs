@@ -185,7 +185,31 @@ These encode bugs that were fixed and must not come back.
     word boundaries. Length is not the risk; **genericness** is.
     When the evidence does not hold up, the answer is `UNKNOWN` with empty
     `evidence` — never a plausible-looking industry.
-24. **Every ATS board slug must resolve.** A 404 board returns zero jobs from
+24. **Enrichment fetches text; it never writes a date it had to guess.**
+    `services/enrichment.py` reads the employer's own ATS record for postings
+    whose description is too thin to score. Only a **create-time** field may
+    become `date_posted` -- Greenhouse `first_published`, Lever `createdAt`,
+    Ashby `publishedAt`, SmartRecruiters `releasedDate`, Workday `startDate`.
+    `updated_at` never can: an employer editing a posting today does not make
+    it new today. Workday's list endpoint reports only a relative age
+    ("Posted 30+ Days Ago") and is deliberately unused, because that cannot
+    become a date without inventing precision. Future-dated values are
+    rejected. The first live run corrected 49 dates and **48 moved older** --
+    one posting the GitHub feed dated 2026-08-18 was first published in 2020.
+25. **Three different failures, three different meanings.** A 404 from a
+    *live* board means the posting is gone (`GONE`, apply URL marked dead,
+    lifecycle CLOSED). A 404 from a dead board tells us nothing (`FAILED`).
+    A 401/403/429 means the host refused *us* (`BLOCKED`) -- several Workday
+    tenants sit behind a WAF -- which is an access limit on our side and is
+    never evidence about the posting. Collapsing these would either hide dead
+    links or delete live jobs.
+26. **Discovery must never starve a family.** `services/discovery.py` selects
+    terms **per family**, not "next N from a flat list" -- the flat approach
+    covered four of seven families per run. `careers.all_query_variants()` is
+    ordered family-major for the same reason, so a truncating caller still
+    covers every lane. This is the bug that left Database and Cloud with one
+    job each in a pool of 882; both properties have regression tests.
+27. **Every ATS board slug must resolve.** A 404 board returns zero jobs from
     inside a source reporting `success`, which is how five dead slugs went
     unnoticed. `AtsBoardScraper.health_summary()` / `failure_message()` report
     per-board outcomes into `SourceRun.message` even on an otherwise
@@ -208,6 +232,8 @@ These encode bugs that were fixed and must not come back.
 - `services/hidden_role.py` — §5/§15 Hidden Role Score from title mismatch, responsibility overlap, transferable skills and career pathway. An obvious title scores **0** by definition. `transferable_skills` returns `None` (weight redistributed) rather than 0 when the description is too thin to judge.
 - `services/discovery_score.py` — §15 Discovery Score from source directness, title obviousness, source breadth, industry obscurity and market obscurity. No fit input by construction; unknowns score neutral (50), never favourable.
 - `services/dashboard.py` — Phase 5 read model: `build_dashboard` (five priority sections + scope), `family_counts`, `freshness_counts`, `lifecycle_counts`. Read-only; never writes or rescores.
+- `services/discovery.py` — the family x industry x location matrix and the rotating `query_plan`. Cursor persisted in a `Preference` row; every run covers every family.
+- `services/enrichment.py` — description enrichment from Greenhouse, Lever, Ashby, SmartRecruiters and Workday. Outcomes: `enriched`, `unchanged`, `gone`, `blocked`, `failed`, `empty`, `unsupported`.
 - `services/role_family.py` — `classify_family` → 7 families incl. `DATA_AUTOMATION` + `hidden_fit`; `is_data_automation` excludes QA-only (Selenium) roles.
 - `services/skill_gaps.py` — `skill_gap_matrix(job)` returns `MATCHED`/`PARTIAL`/`MISSING`. Requires description ≥ `Config.MIN_DESCRIPTION_CHARS` (200) or returns a thin-description note.
 - `services/analytics.py` — `build_analytics`, `employer_radar`, `search_health`. Use `from sqlalchemy import case` (not `func.case`).
