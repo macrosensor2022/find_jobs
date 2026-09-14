@@ -269,6 +269,13 @@ class Job(db.Model):
     # Selects the priority blend and gates the LOW PRIORITY / SKIP bands.
     match_measured_weight = db.Column(db.Float, nullable=True)
 
+    # ---- Description enrichment provenance (Phase 6) ----------------------
+    # Which ATS supplied the description text, and when we fetched it. `source`
+    # still names who *discovered* the posting; this records who supplied the
+    # body, so the two are never confused.
+    description_source = db.Column(db.String(32), nullable=True)
+    description_fetched_at = db.Column(db.DateTime, nullable=True)
+
     # ---- Canonical lifecycle status (V2 §10) ------------------------------
     # ACTIVE | CLOSED | STALE | NEEDS_VERIFICATION. Derived from date_posted,
     # application_url_status and last_verified_at by services/lifecycle.py.
@@ -507,6 +514,8 @@ class Job(db.Model):
         data['priority_breakdown'] = _load_json(self.priority_breakdown, None)
         data['match_confidence'] = self.match_confidence
         data['match_measured_weight'] = self.match_measured_weight
+        data['description_source'] = self.description_source
+        data['description_fetched_at'] = _iso(self.description_fetched_at)
         # True when too little of the posting could be read to rate fit — the
         # UI uses this to explain why a job sits in REVIEW.
         # Tri-state on purpose. `False` means "we read the posting and the

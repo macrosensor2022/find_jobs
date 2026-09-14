@@ -257,6 +257,9 @@ def _migrate_add_columns(engine):
             'priority_breakdown':          'TEXT',
             'match_confidence':            'VARCHAR(8)',
             'match_measured_weight':       'FLOAT',
+            # Phase 6 — description enrichment provenance
+            'description_source':          'VARCHAR(32)',
+            'description_fetched_at':      'DATETIME',
             # V3 — Industry + golden + contact intelligence
             'industry':                 'VARCHAR(64)',
             'industry_label':           'VARCHAR(128)',
