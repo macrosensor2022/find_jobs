@@ -254,6 +254,56 @@ These encode bugs that were fixed and must not come back.
     successful run, and `scripts/verify_ats_boards.py` checks the configured
     list. Never invent a replacement slug — verify it against the live API or
     remove the board.
+31. **A refresh must actually fetch sources.** Rescoring rows, recomputing
+    dashboard statistics, reordering a list or bumping timestamps is not a
+    refresh. `/api/refresh/now` and the scheduler both go through
+    `backend/scheduler.run_daily_search` -> `JobScraperManager.scrape_all`,
+    which invokes every enabled adapter over the network. There is exactly one
+    definition of "run a discovery cycle"; do not add a second entry point
+    that skips the adapters and still reports a refresh.
+32. **A source's own discovery time is not a posting date.** Foorilla's feed
+    labels each row "Found 3h ago" — that is when *Foorilla* saw it, a third
+    party's `first_seen`. Only its detail page's `Published: YYYY-MM-DD`
+    becomes `date_posted`, tagged `date_posted_origin='foorilla_published'`
+    so it is distinguishable from an employer-supplied `feed` timestamp. A
+    listing whose detail page was not fetched (the budget is bounded) keeps
+    `date_posted` NULL. The "found" age is kept as `source_seen_age` for
+    diagnostics and never reaches freshness. See the four-clock rule in #1:
+    source posting date, our `first_seen`, our `last_seen`, and the refresh
+    time are four different facts.
+33. **An undisclosed employer is not an identity.** Foorilla's public pages
+    redact the company to one initial, so every row from it carries the same
+    `UNDISCLOSED_COMPANY` sentinel. `services/dedupe.is_undisclosed_company`
+    gates three places that would otherwise fold unrelated postings together:
+    `build_dedupe_key` (falls back to the URL), the company+title branch of
+    `_job_exists`, and its source+title+location catch-all. `employer_radar`
+    excludes it too — grouping on it produced a "company" with ten openings on
+    the Today page. Never reconstruct the employer from the URL slug.
+34. **The production refresh interval is 7 hours and is proved by simulation,
+    never by shortening it.** `scheduler._compute_next_run` and
+    `_should_run_on_startup` are pure functions of (now, interval, last run),
+    so `tests/test_refresh_cycle.py` exercises a seven-hour cycle by moving
+    `now`. `Config.SCHEDULE_INTERVAL_HOURS` is asserted to be `7.0` by a test.
+    A stored preference can change the cadence but is clamped by
+    `SCHEDULE_MIN_INTERVAL_HOURS` — `0` would be a busy loop.
+35. **Claim the scrape slot inside the request, not in the worker thread.**
+    `/api/refresh/now` calls `scrape_state.begin()` synchronously so a second
+    click gets a truthful 409. Checking `is_running()` and *then* spawning left
+    a window where two callers both saw "idle" and both got 202, while only one
+    actually scraped. `run_daily_search(..., claimed=True)` is how the caller
+    says the slot is already theirs. A tick that stands down is recorded via
+    `scrape_state.record_skip` — "did not run" and "deliberately stood down"
+    are different facts.
+36. **`/api/*` responses are never cacheable.** `_no_store_api_responses` sets
+    `no-store` on every one. Flask sets no cache headers of its own, which
+    leaves it to heuristic caching — and a browser answering a conditional GET
+    from its own cache is exactly the "I refreshed and the site still shows
+    yesterday's jobs" symptom, with the server none the wiser.
+37. **`pool.total` and `/api/stats.total_jobs` answer different questions.**
+    `total` is every row ever stored (nothing is deleted, so it only rises);
+    `visible` excludes rows the user hid and is what `/api/stats` reports. Both
+    are returned by `refresh.pool_snapshot` under those names precisely so the
+    two endpoints cannot be read as disagreeing.
 
 ## Architecture (services/)
 
@@ -281,11 +331,15 @@ These encode bugs that were fixed and must not come back.
 - `Config.FULL_FEED_SOURCES` lists boards that ignore the keyword argument and return one full feed (`remoteok`, `arbeitnow`, `themuse`). The manager fetches these **once** per run and filters locally via `_filter_by_keywords`. Looping keywords re-downloaded the same payload 12× — The Muse alone took >10 minutes. **Remotive is not in this list**: it passes the keyword to the API as a server-side `search` param, so one keyword-less call returns a narrower set.
 - `scrape_source` returns `status` / `rejected_breakdown` / `duration_seconds`; `_record_source_run` persists them. One source failing never stops the run.
 - `_filter_and_score` sets `self._last_rejections` — a per-reason counter the Scraper page reads.
+- `scrapers/foorilla_scraper.py` reads foorilla.com's **public hiring pages**, not its API. The documented REST API (`/api/v1/`, see `/api/llms.txt`) returns `401 Unauthorized` without an `Api-Key`, and a key needs a paid PRO+ subscription; the CSV/JSON export at `/hiring/jobs/latest/export/` 302s to `/account/` with "Subscribe to PRO to access this feature". `robots.txt` allows `/hiring/jobs/`; it disallows `/hiring/companies/` and `/hiring/jobs/*/apply/`, and this module touches neither — `application_url` points at the public detail page, which carries the Apply button. Anonymous depth is capped at 2 pages (100 listings, ~9h of intake) by the site itself, not by us.
+- Foorilla behaves like a full-feed source: `search_jobs` ignores its `keyword` argument, `scrape()` does one bounded pass and then budgeted detail fetches (`FOORILLA_DETAIL_BUDGET`). Its US gate (`is_us_location`) is deliberately conservative — a bare "Remote" is not evidence of a US worksite, and an ambiguous "Lexington County" is left out rather than assumed. Its counters surface through `health_summary()` / `failure_message()` like the ATS scraper's.
 
 ## Backend / API
 
 - `backend/scrape_state.py` holds one process-wide scrape slot. Both `/api/scrape/start` and the scheduler call `begin()`; the loser gets `ScrapeInProgress` (409 / skip). Do not add a third path that scrapes without claiming it.
-- `backend/scheduler.py::start` is idempotent; `status()` reports running / next run / last run / last failure.
+- `backend/scheduler.py::start` is idempotent; `status()` reports running / next run / last run / last failure / the resolved cadence. The fallback timer thread publishes `_fallback_next_run` because, unlike APScheduler, it has no job store to ask — without it the Scheduler panel showed "next run: —" whenever APScheduler was absent.
+- `services/refresh.py` adds **no** store of truth: it reads `SearchRun` / `SourceRun` / `Job` back and only persists the user's last visit (in `preference`). A `SearchRun` still saying `running` with no live scrape is reported as `interrupted`, not as "still going" — a killed process leaves that row behind forever.
+- `_migrate_schedule_sources` adds newly registered `DAILY_SOURCES` to an existing stored `schedule` preference, once per source (tracked under `schedule_migrated_sources`). Without it, adding a source to config had no effect on the *scheduled* run — the preference row kept winning and the source only ever ran from the UI button. It never re-adds a source the user removed.
 - API errors return JSON via the `HTTPException` + `Exception` handlers — never HTML, never a traceback.
 - `Job.to_dict(summary=True)` truncates descriptions for list endpoints; the detail route sends the full text.
 - `backend/models.py::_iso` attaches UTC to naive datetimes before serializing. Without it `new Date()` reads them as local time and every timestamp renders as "Just now".
@@ -311,6 +365,10 @@ These encode bugs that were fixed and must not come back.
 
 ## Frontend
 
+- `#refreshBanner` at the top of Today is the answer to "is this current?": last refresh age, next refresh countdown, the per-source outcome of the last run, and the pool as it stands. It reads `/api/refresh/status` only — nothing is derived from "the page just loaded", so it reads the same after a restart as before one.
+- Two buttons, two jobs, deliberately distinct: the header's **Reload view** re-reads the current view from the API; **Refresh jobs now** in the banner runs real discovery. Conflating them is how "I refreshed and nothing changed" starts.
+- `pollRefreshUntilDone` polls every 3s while a run is in flight and calls `reloadAfterRefresh()` when it ends, so the database changing underneath an open page does not leave the page showing the pre-refresh state. It also starts on its own when the banner finds a run already in progress (the scheduler's, or another tab's).
+- The Jobs page defaults to `sort_by=fresh_first` — freshness *bands* first, relevance within each band. It is a sort, not a rescore: no stored score changes and `total` is unaffected, only the order.
 - `frontend/static/js/app.js` — `freshnessChip` (live posting age) and `discoveryChip` (first-seen, labelled as discovery) are separate on purpose. `parseApiDate` repairs a missing timezone defensively.
 - `renderSourceHealth` must keep showing *why* a source produced nothing.
 - CSS in `frontend/static/css/command-center.css`. Wide tables need both `max-width: 100%` and `min-width: 0` on their wrapper or they push the page sideways on mobile.

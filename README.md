@@ -20,9 +20,10 @@ Architecture notes: [docs/ARCHITECTURE_AUDIT.md](docs/ARCHITECTURE_AUDIT.md)
 
 ## What it does
 
-Every few hours it scrapes a set of job sources, normalizes and de-duplicates
+Every **7 hours** it scrapes a set of job sources, normalizes and de-duplicates
 the results, scores each posting against your profile, and ranks what is worth
-your time today.
+your time today. The Today page says when that last happened and when it
+happens next, so you never have to guess whether the site is current.
 
 It optimizes for **legitimate, fresh, relevant, actionable** jobs — not job
 count. A run that stores 2,000 mostly-stale listings is worse than one that
@@ -166,8 +167,27 @@ or rediscovery time.
 | RemoteOK / The Muse / Remotive / Arbeitnow | API | No | on |
 | Adzuna | API | `ADZUNA_APP_ID` + `ADZUNA_APP_KEY` | on if keyed |
 | JSearch (RapidAPI) | API | `JSEARCH_API_KEY` | on if keyed |
+| Foorilla | Public hiring pages | No | on |
 | LinkedIn | Web | No | **off** (slow) |
 | NUWorks (Northeastern) | Web + Duo 2FA | credentials | **off** |
+
+**Foorilla** reads the public hiring pages at `foorilla.com/hiring/jobs/`,
+which `robots.txt` allows. Its documented REST API and its CSV/JSON export both
+require a **paid PRO+ API key**, which this project does not have, so two
+limitations are unavoidable and are handled honestly rather than papered over:
+
+* The employer name is redacted for anonymous visitors (`@ E...`). Foorilla
+  jobs are therefore stored with the company **unknown** — never reconstructed
+  from the URL slug. They are excluded from "Companies actively hiring" for the
+  same reason, and deduplication falls back to the posting URL so two different
+  employers hiring the same title never collapse into one row.
+* Anonymous depth stops at 100 listings (page 3 is "Sign in to view more"),
+  which is roughly the last nine hours of intake — comfortably covered by a
+  7-hour refresh.
+
+Its list shows "3h ago", which is *Foorilla's* discovery time, not the
+employer's posting date. Only the detail page's `Published:` date becomes
+`date_posted`, tagged `foorilla_published`.
 
 Toggle any of them with `ENABLE_<SOURCE>=false` (NUWorks uses the single
 `NUWORKS_ENABLED` switch). A source that is off, or whose
@@ -212,16 +232,29 @@ what the source-health tables read from.
 
 ---
 
-## Scheduler
+## Scheduler — the 7-hour cycle
 
-Runs inside the Flask process. Default: every 3 hours.
+Runs inside the Flask process:
+
+```
+app starts
+    -> startup discovery pass (unless a run finished in the last 7 hours)
+    -> fetch every enabled source -> normalize -> dedupe -> verify -> score
+    -> refresh freshness + lifecycle for the whole table
+    -> wait 7 hours
+    -> repeat
+```
 
 ```env
 SCHEDULE_ENABLED=true
 SCHEDULE_MODE=interval     # or 'daily'
-SCHEDULE_INTERVAL_HOURS=3
+SCHEDULE_INTERVAL_HOURS=7
 SCHEDULE_HOUR=7            # used when SCHEDULE_MODE=daily
 SCHEDULE_TIMEZONE=America/New_York
+
+SCHEDULE_RUN_ON_STARTUP=true      # discover on boot when a run is due
+SCHEDULE_STARTUP_GRACE_HOURS=7    # ...but not on every dev-server restart
+SCHEDULE_MIN_INTERVAL_HOURS=1     # floor; 0 would be a busy loop
 ```
 
 `SCHEDULE_*` set in `.env` overrides whatever is stored; leave a setting out of
@@ -233,8 +266,22 @@ SCHEDULE_TIMEZONE=America/New_York
 > scraping that survives a reboot, use Task Scheduler (Windows) or cron to run
 > `python run_scrape.py` on your own interval.
 
-Scheduled and manual runs share one scrape slot, so they cannot overlap. Live
-status, last run, and last failure are on `GET /api/schedule`.
+Scheduled and manual runs share one scrape slot, so they cannot overlap; a tick
+that lands mid-scrape stands down and the fact is recorded rather than
+swallowed.
+
+### Is the site current?
+
+| Endpoint | Answers |
+|----------|---------|
+| `GET /api/refresh/status` | Last refresh + age, next refresh + countdown, per-source outcome, pool freshness/lifecycle counts, "new since your last visit" |
+| `POST /api/refresh/now` | Run a real discovery cycle now. `202` if started, `409` if one is already running. **Not** a rescore — it hits every enabled source |
+| `POST /api/refresh/seen` | Mark the feed as seen, restarting the "new since" window |
+| `GET /api/schedule` | Scheduler backend, resolved cadence, next run, last run, last failure |
+
+The same figures are on the Today page in the refresh banner. "New" is keyed on
+`first_seen`, which never moves when a job is rediscovered — a job cannot
+become new again by being found a second time, or by having its score change.
 
 ---
 
