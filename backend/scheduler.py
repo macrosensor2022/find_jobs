@@ -1,21 +1,48 @@
-"""Daily search scheduler.
+"""Discovery refresh scheduler.
 
 Uses APScheduler when available and falls back to a plain daemon thread so the
 app never fails to start because of a missing optional dependency. The job runs
 inside the Flask app context and reuses the same scrape path as the UI button,
 so there is exactly one code path for "run a search".
+
+The cycle, in production
+------------------------
+::
+
+    app starts
+        -> startup pass (unless a run finished inside the grace window)
+        -> fetch every enabled source, normalize, dedupe, verify, score
+        -> refresh freshness + lifecycle for the whole table
+        -> wait SCHEDULE_INTERVAL_HOURS (7)
+        -> repeat
+
+A tick that lands while a scrape is still running is *skipped*, not queued:
+both paths claim the same process-wide slot in :mod:`backend.scrape_state`, and
+the skip is recorded rather than swallowed.
+
+Everything in here is driven by the configured interval. Tests drive the clock
+instead of waiting: `_compute_next_run` and `_should_run_on_startup` are pure
+functions of (now, interval, last run), so a seven-hour cycle can be exercised
+in milliseconds without shortening the production interval.
 """
 
 import logging
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
 _scheduler = None
 _fallback_thread = None
 _stop_event = threading.Event()
+#: What `start()` resolved. Read by `status()` so the API can report the real
+#: cadence rather than re-deriving it and possibly disagreeing.
+_active_schedule = {}
+#: Next fire time for the fallback timer thread, which — unlike APScheduler —
+#: has no job store to ask.
+_fallback_next_run = None
+_fallback_lock = threading.Lock()
 
 
 def _load_schedule(Preference, Config):
@@ -71,6 +98,98 @@ def _next_daily_after(now, hour, minute):
     return target
 
 
+def resolve_interval_hours(value, minimum=None):
+    """Clamp a configured interval to something a scheduler can honour.
+
+    A preference row holding ``0`` — or a typo — would otherwise turn the
+    scheduler into a busy loop re-fetching the same listings forever.
+    """
+    from config.settings import Config
+
+    minimum = (
+        float(getattr(Config, 'SCHEDULE_MIN_INTERVAL_HOURS', 1))
+        if minimum is None else float(minimum)
+    )
+    try:
+        hours = float(value)
+    except (TypeError, ValueError):
+        hours = float(Config.SCHEDULE_INTERVAL_HOURS)
+    if hours < minimum:
+        logger.warning(
+            'Refresh interval %.3gh is below the %.3gh floor; using the floor',
+            hours, minimum,
+        )
+        return minimum
+    return hours
+
+
+def _compute_next_run(now, interval_hours, last_run_at=None):
+    """When the next interval refresh is due.
+
+    Pure, and deliberately so: the seven-hour cycle is tested by advancing
+    `now` rather than by waiting, and by shortening nothing in production.
+
+    ``last_run_at`` anchors the cycle to the last completed refresh, so
+    restarting the app does not push the next run a full interval into the
+    future every time. A `last_run_at` already more than one interval old is
+    due immediately.
+    """
+    interval = timedelta(hours=resolve_interval_hours(interval_hours))
+    if last_run_at is None:
+        return now + interval
+    if last_run_at.tzinfo is None:
+        last_run_at = last_run_at.replace(tzinfo=timezone.utc)
+    target = last_run_at + interval
+    if target <= now:
+        return now
+    return target
+
+
+def _should_run_on_startup(now, last_run_at, grace_hours, enabled=True):
+    """True when the app should discover immediately rather than wait.
+
+    The point is that opening the site after it has been down does not show
+    yesterday's jobs until a full interval elapses. The grace window is what
+    stops a developer restarting the server five times from firing five
+    scrapes: a run that completed inside the window is recent enough.
+    """
+    if not enabled:
+        return False
+    if last_run_at is None:
+        return True
+    if last_run_at.tzinfo is None:
+        last_run_at = last_run_at.replace(tzinfo=timezone.utc)
+    return (now - last_run_at) >= timedelta(hours=float(grace_hours))
+
+
+def last_completed_run_at(app):
+    """Completion time of the most recent finished discovery run, or None.
+
+    Read from the persisted ``SearchRun`` history, not from the in-memory
+    scrape state — the in-memory copy is empty on every fresh process and would
+    make each restart look like "never refreshed".
+    """
+    try:
+        with app.app_context():
+            from backend.models import SearchRun
+
+            run = (
+                SearchRun.query.filter(SearchRun.completed_at.isnot(None))
+                .order_by(SearchRun.completed_at.desc())
+                .first()
+            )
+            if run is None or run.completed_at is None:
+                return None
+            completed = run.completed_at
+            return (
+                completed.replace(tzinfo=timezone.utc)
+                if completed.tzinfo is None else completed
+            )
+    except Exception:
+        logger.debug('Could not read the last completed run', exc_info=True)
+        return None
+
+
 def _timezone(name):
     try:
         from zoneinfo import ZoneInfo
@@ -81,13 +200,19 @@ def _timezone(name):
         return _tz.utc
 
 
-def run_daily_search(app, trigger='scheduled'):
+def run_daily_search(app, trigger='scheduled', claimed=False):
     """Execute one full scheduled run: scrape, verify, notify.
 
     Claims the same process-wide scrape slot the "Run search now" button uses.
     A scheduled tick that lands mid-scrape is skipped rather than queued —
     running the same sources twice minutes apart finds nothing the first run
     did not, and two writers on one SQLite file is how the lock errors start.
+
+    ``claimed=True`` says the caller already holds the slot. The HTTP refresh
+    endpoint claims it inside the request so it can answer 409 truthfully;
+    checking ``is_running()`` and *then* spawning a thread leaves a window in
+    which two callers both see "idle" and both get a 202, even though only one
+    of them ends up scraping.
     """
     from backend import scrape_state
 
@@ -118,19 +243,34 @@ def run_daily_search(app, trigger='scheduled'):
             sorted(plan['coverage']),
         )
 
+        params = {
+            'sources': sources, 'keywords': keywords,
+            'discovery_plan': {
+                'cursor': plan['cursor'], 'coverage': plan['coverage'],
+            },
+        }
         try:
-            scrape_state.begin(trigger=trigger, sources=sources,
-                               params={'sources': sources, 'keywords': keywords,
-                                       'discovery_plan': {
-                                           'cursor': plan['cursor'],
-                                           'coverage': plan['coverage'],
-                                       }})
+            if claimed:
+                # Already ours. Fill in the detail the claiming caller could
+                # not know yet — it had no discovery plan when it reserved.
+                scrape_state.update_progress({
+                    'sources_total': len(sources),
+                    'message': f'Starting {trigger} refresh…',
+                })
+                scrape_state.set_params(params)
+            else:
+                scrape_state.begin(trigger=trigger, sources=sources, params=params)
         except scrape_state.ScrapeInProgress as busy:
-            logger.info(
-                'SCRAPE SKIPPED — a %s scrape started at %s is still running',
-                busy.state.get('trigger'), busy.state.get('started_at'),
+            reason = (
+                f"a {busy.state.get('trigger')} scrape started at "
+                f"{busy.state.get('started_at')} is still running"
             )
-            return {'skipped': True, 'reason': 'scrape already running'}
+            logger.info('SCRAPE SKIPPED — %s', reason)
+            # Recorded, not swallowed: the next interval still fires normally,
+            # and the dashboard can say the tick stood down rather than
+            # leaving it looking like the scheduler missed a beat.
+            scrape_state.record_skip(trigger, reason)
+            return {'skipped': True, 'reason': reason}
 
         logger.info('SCRAPE START (%s): %s', trigger, sources)
         results = {}
@@ -227,7 +367,7 @@ def start(app):
     Flask's reloader and any accidental second ``start()`` would otherwise
     create a second scheduler, and two schedulers means two scrapes per tick.
     """
-    global _scheduler, _fallback_thread
+    global _scheduler, _fallback_thread, _active_schedule
 
     from backend.models import Preference
     from config.settings import Config
@@ -243,18 +383,33 @@ def start(app):
 
     if not schedule.get('enabled'):
         logger.info('Search scheduler disabled by configuration')
+        _active_schedule = {'enabled': False}
         return None
 
     mode = schedule.get('mode', Config.SCHEDULE_MODE)
     hour = int(schedule.get('hour', 7))
     minute = int(schedule.get('minute', 0))
-    interval_hours = float(schedule.get('interval_hours', '3') or 3)
+    interval_hours = resolve_interval_hours(
+        schedule.get('interval_hours', Config.SCHEDULE_INTERVAL_HOURS)
+    )
     tz_name = schedule.get('timezone', 'America/New_York')
 
     if mode == 'daily':
         sch_desc = 'daily at %02d:%02d %s' % (hour, minute, tz_name)
     else:
-        sch_desc = 'every %.2g hours (%s)' % (interval_hours, tz_name)
+        sch_desc = 'every %.3g hours (%s)' % (interval_hours, tz_name)
+
+    _active_schedule = {
+        'enabled': True,
+        'mode': mode,
+        'hour': hour,
+        'minute': minute,
+        'interval_hours': interval_hours,
+        'timezone': tz_name,
+        'description': sch_desc,
+    }
+
+    _schedule_startup_pass(app, Config, interval_hours)
 
     try:
         from apscheduler.schedulers.background import BackgroundScheduler
@@ -283,6 +438,7 @@ def start(app):
     tzinfo = _timezone(tz_name)
 
     def _loop():
+        global _fallback_next_run
         while not _stop_event.is_set():
             now = datetime.now(tzinfo)
             if mode == 'daily':
@@ -290,7 +446,9 @@ def start(app):
                 desc = 'daily search at %02d:%02d' % (hour, minute)
             else:
                 target = now + timedelta(hours=interval_hours)
-                desc = 'search every %.2gh' % interval_hours
+                desc = 'search every %.3gh' % interval_hours
+            with _fallback_lock:
+                _fallback_next_run = target
             wait_seconds = (target - now).total_seconds()
             logger.info('Next search in %.1f hours (%s)', wait_seconds / 3600, desc)
             if _stop_event.wait(wait_seconds):
@@ -312,11 +470,62 @@ def start(app):
     return _fallback_thread
 
 
+def _schedule_startup_pass(app, Config, interval_hours):
+    """Kick off one discovery pass shortly after boot, when one is due.
+
+    Deferred by ``SCHEDULE_STARTUP_DELAY_SECONDS`` so the web server is
+    answering requests before a scrape starts competing for the SQLite file —
+    the dashboard stays usable while the first refresh runs.
+
+    Skipped entirely when a run completed inside the grace window, so
+    restarting the dev server does not re-scrape every time.
+    """
+    if not getattr(Config, 'SCHEDULE_RUN_ON_STARTUP', True):
+        logger.info('Startup discovery pass disabled by configuration')
+        return None
+
+    grace = float(getattr(Config, 'SCHEDULE_STARTUP_GRACE_HOURS', interval_hours))
+    last_run = last_completed_run_at(app)
+    now = datetime.now(timezone.utc)
+    if not _should_run_on_startup(now, last_run, grace):
+        logger.info(
+            'Startup discovery pass skipped — last refresh completed %s '
+            '(inside the %.3gh grace window)', last_run, grace,
+        )
+        return None
+
+    delay = int(getattr(Config, 'SCHEDULE_STARTUP_DELAY_SECONDS', 20))
+
+    def _startup():
+        if _stop_event.wait(delay):
+            return
+        logger.info('Running the startup discovery pass')
+        try:
+            run_daily_search(app, trigger='startup')
+        except Exception:
+            logger.exception('Startup discovery pass crashed')
+
+    thread = threading.Thread(
+        target=_startup, daemon=True, name='startup-discovery',
+    )
+    thread.start()
+    logger.info(
+        'Startup discovery pass queued in %ss (last refresh: %s)', delay, last_run,
+    )
+    return thread
+
+
 def next_run_time():
     if _scheduler is not None:
         job = _scheduler.get_job('search_feed')
         if job and job.next_run_time:
             return job.next_run_time.isoformat()
+    if _fallback_thread is not None and _fallback_thread.is_alive():
+        # APScheduler keeps a job store to ask; the timer thread does not, so
+        # it publishes its own target. Without this the Scheduler panel showed
+        # "next run: —" whenever APScheduler was not installed.
+        with _fallback_lock:
+            return _fallback_next_run.isoformat() if _fallback_next_run else None
     return None
 
 
@@ -341,6 +550,11 @@ def status():
     return {
         'running': running,
         'backend': backend,
+        # What `start()` actually resolved, so the UI reports the cadence in
+        # force rather than re-reading config and possibly disagreeing with it.
+        'mode': _active_schedule.get('mode'),
+        'interval_hours': _active_schedule.get('interval_hours'),
+        'schedule_description': _active_schedule.get('description'),
         'next_run_at': next_run_time(),
         'scrape_in_progress': snapshot['status'] == 'running',
         'current_trigger': snapshot.get('trigger'),
@@ -357,9 +571,12 @@ def status():
 
 def stop():
     """Shut down cleanly so Ctrl+C does not leave a thread behind."""
-    global _scheduler, _fallback_thread
+    global _scheduler, _fallback_thread, _active_schedule, _fallback_next_run
 
     _stop_event.set()
+    _active_schedule = {}
+    with _fallback_lock:
+        _fallback_next_run = None
     if _scheduler is not None:
         try:
             _scheduler.shutdown(wait=False)

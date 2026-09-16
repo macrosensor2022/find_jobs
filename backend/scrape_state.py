@@ -42,6 +42,13 @@ _state = {
     'last_error': None,
     'last_new_jobs': None,
     'last_trigger': None,
+    # A scheduled tick that arrived while a scrape was still running. Recorded
+    # rather than swallowed: "the 7-hour refresh did not run" and "the 7-hour
+    # refresh deliberately stood down" are different facts.
+    'last_skipped_at': None,
+    'last_skipped_trigger': None,
+    'last_skipped_reason': None,
+    'skipped_count': 0,
 }
 
 
@@ -134,6 +141,33 @@ def fail(error):
         return _snapshot()
 
 
+def set_params(params):
+    """Attach run parameters to a slot that was claimed before they were known.
+
+    Used by the refresh endpoint, which reserves the slot inside the HTTP
+    request (so it can answer 409 honestly) and only later works out which
+    keywords and locations the run will use.
+    """
+    with _lock:
+        _state['params'] = params
+        return _snapshot()
+
+
+def record_skip(trigger, reason='a scrape was already running'):
+    """Note that a refresh tick stood down instead of starting.
+
+    Does not touch ``status``: the scrape that *is* running still owns it.
+    """
+    with _lock:
+        _state.update({
+            'last_skipped_at': _utcnow_iso(),
+            'last_skipped_trigger': trigger,
+            'last_skipped_reason': reason,
+            'skipped_count': (_state.get('skipped_count') or 0) + 1,
+        })
+        return _snapshot()
+
+
 def _snapshot():
     """Caller-safe copy. Must be called with the lock held."""
     return {
@@ -150,6 +184,10 @@ def _snapshot():
         'last_error': _state.get('last_error'),
         'last_new_jobs': _state.get('last_new_jobs'),
         'last_trigger': _state.get('last_trigger'),
+        'last_skipped_at': _state.get('last_skipped_at'),
+        'last_skipped_trigger': _state.get('last_skipped_trigger'),
+        'last_skipped_reason': _state.get('last_skipped_reason'),
+        'skipped_count': _state.get('skipped_count') or 0,
     }
 
 

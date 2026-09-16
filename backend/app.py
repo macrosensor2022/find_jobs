@@ -154,6 +154,50 @@ def validate_profile_data(data: dict) -> tuple:
     return True, None
 
 
+def _migrate_schedule_sources():
+    """Teach an existing `schedule` preference about newly registered sources.
+
+    The scheduled run reads its source list from the stored preference, which
+    was seeded before Foorilla existed. Without this, adding a source to
+    ``Config.DAILY_SOURCES`` silently had no effect on the scheduled run — the
+    row kept winning and the new source only ever ran from the UI button.
+
+    Additive and one-shot per source: a source the user has deliberately
+    removed is not resurrected, because the migration records what it has
+    already added under `schedule_migrated_sources` and never re-adds it.
+    """
+    row = Preference.query.filter_by(key='schedule').first()
+    if row is None or not isinstance(row.parsed, dict):
+        return
+    settings = dict(row.parsed)
+    stored = list(settings.get('sources') or [])
+    if not stored:
+        return
+
+    marker = Preference.query.filter_by(key='schedule_migrated_sources').first()
+    already = set(marker.parsed or []) if (marker and isinstance(marker.parsed, list)) else set()
+
+    added = [
+        name for name in getattr(Config, 'DAILY_SOURCES', [])
+        if name not in stored and name not in already
+    ]
+    if not added:
+        return
+
+    settings['sources'] = stored + added
+    row.value = json.dumps(settings)
+    payload = json.dumps(sorted(already | set(added)))
+    if marker is None:
+        db.session.add(Preference(key='schedule_migrated_sources', value=payload))
+    else:
+        marker.value = payload
+    db.session.commit()
+    logger.info(
+        'Schedule preference: added %s to the scheduled source list',
+        ', '.join(added),
+    )
+
+
 def _migrate_add_columns(engine):
     """Add new OPT-redesign columns to existing tables.
 
@@ -521,6 +565,25 @@ app.config.from_object(Config)
 CORS(app)
 db.init_app(app)
 
+
+@app.after_request
+def _no_store_api_responses(response):
+    """Never let a browser or proxy serve a cached API answer.
+
+    Every ``/api/`` response describes database state that a refresh changes
+    underneath it. Flask sets no cache headers of its own, which leaves the
+    decision to heuristic caching — and a conditional GET that comes back 304
+    is exactly the "I refreshed and the site still shows yesterday's jobs"
+    symptom, with the server none the wiser.
+
+    Static assets are untouched; they are fingerprinted content, not state.
+    """
+    if request.path.startswith('/api/'):
+        response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        response.headers['Pragma'] = 'no-cache'
+        response.headers['Expires'] = '0'
+    return response
+
 if (Config.SECRET_KEY == getattr(Config, 'DEV_SECRET_KEY', None)
         and not Config.TESTING_MODE):
     # The app binds 0.0.0.0, so this matters as soon as it is reachable by
@@ -614,6 +677,12 @@ with app.app_context():
         except Exception:
             logger.exception('Startup maintenance failed')
             db.session.rollback()
+
+    try:
+        _migrate_schedule_sources()
+    except Exception:
+        logger.exception('Schedule source migration failed')
+        db.session.rollback()
 
 _rescore_stale_jobs(app)
 
@@ -1028,6 +1097,36 @@ def get_jobs():
         query = query.order_by(Job.match_score.desc().nullslast(), Job.date_posted.desc().nullslast())
     elif sort_by == 'freshness':
         query = query.order_by(Job.freshness_hours.asc().nullslast(), Job.date_posted.desc().nullslast())
+    elif sort_by == 'fresh_first':
+        # Freshness first, relevance within it (§12/§13). Deliberately a sort,
+        # not a change to `final_score`: the stored scores keep meaning what
+        # they meant, and a strong match posted yesterday still beats a
+        # marginally stronger one posted three weeks ago.
+        #
+        # Banded rather than ordered strictly by date, so "posted 40 hours ago"
+        # and "posted 12 hours ago" are both simply *this week* and the better
+        # match wins between them.
+        now = datetime.now(timezone.utc)
+        band = db.case(
+            (Job.date_posted >= now - timedelta(days=2), 0),
+            (Job.date_posted >= now - timedelta(days=7), 1),
+            (Job.date_posted >= now - timedelta(days=14), 2),
+            (Job.date_posted >= now - timedelta(days=30), 3),
+            (Job.date_posted.is_(None), 3),   # unknown age is not evidence of age
+            else_=4,
+        )
+        query = query.order_by(
+            band.asc(),
+            Job.final_score.desc().nullslast(),
+            Job.candidate_match_score.desc().nullslast(),
+        )
+    elif sort_by == 'newest_found':
+        # Discovery order — "what has the system found since I last looked".
+        # Uses first_seen, which never moves on rediscovery.
+        query = query.order_by(
+            Job.first_seen.desc().nullslast(),
+            Job.date_scraped.desc().nullslast(),
+        )
     else:
         query = query.order_by(Job.date_posted.desc().nullslast(), Job.date_scraped.desc())
     
@@ -2250,6 +2349,85 @@ def get_schedule():
         # Whether it is actually up, when it last ran, and whether that failed.
         'status': scheduler_module.status(),
     })
+
+
+# ---------------------------------------------------------------------------
+# Refresh — is the site current, and when does it update next?
+# ---------------------------------------------------------------------------
+# These three endpoints are the honest answer to "did the website actually
+# update?". They read the persisted run history rather than an in-memory
+# counter, so the answer survives a restart.
+
+@app.route('/api/refresh/status', methods=['GET'])
+def refresh_status():
+    """Last refresh, next refresh, per-source outcome and current pool state."""
+    from services import refresh as refresh_service
+
+    return jsonify(refresh_service.build_status(
+        {'Job': Job, 'SearchRun': SearchRun, 'SourceRun': SourceRun,
+         'Preference': Preference},
+        db_session=db.session,
+    ))
+
+
+@app.route('/api/refresh/now', methods=['POST'])
+def refresh_now():
+    """Run a real discovery cycle now.
+
+    This is discovery, not a rescore: it goes through the same
+    ``JobScraperManager.scrape_all`` path the scheduler uses, hitting every
+    enabled source. It claims the same process-wide slot, so it cannot run
+    alongside a scheduled refresh — the caller is told, not queued.
+    """
+    from backend import scheduler as scheduler_module
+
+    data = request.get_json(silent=True) or {}
+    row = Preference.query.filter_by(key='schedule').first()
+    stored = (row.parsed or {}).get('sources') if (row and isinstance(row.parsed, dict)) else None
+    sources = data.get('sources') or stored or list(Config.DAILY_SOURCES)
+
+    # Claimed here, in the request, rather than inside the worker thread.
+    # Checking `is_running()` and then spawning would leave a window where two
+    # rapid clicks both see "idle" and both get a 202 — only one would actually
+    # scrape, so the second caller would be told something untrue.
+    try:
+        scrape_state.begin(
+            trigger='manual', sources=sources,
+            params={'sources': sources},
+        )
+    except scrape_state.ScrapeInProgress as busy:
+        return jsonify({
+            'message': 'A refresh is already running',
+            'status': 'running',
+            'trigger': busy.state.get('trigger'),
+            'started_at': busy.state.get('started_at'),
+            'progress': busy.state.get('progress') or {},
+        }), 409
+
+    def _run():
+        # Same entry point as the scheduler so there is exactly one definition
+        # of what a refresh does.
+        try:
+            scheduler_module.run_daily_search(app, trigger='manual', claimed=True)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.exception('Manual refresh crashed')
+            scrape_state.fail(exc)
+
+    threading.Thread(target=_run, daemon=True, name='refresh-now').start()
+    return jsonify({
+        'message': 'Refresh started',
+        'status': 'running',
+        'sources': sources,
+    }), 202
+
+
+@app.route('/api/refresh/seen', methods=['POST'])
+def refresh_mark_seen():
+    """Mark the feed as seen, so "new since last visit" restarts from now."""
+    from services import refresh as refresh_service
+
+    when = refresh_service.set_last_visit(db.session, Preference)
+    return jsonify({'last_visit': when.isoformat()})
 
 
 @app.route('/api/config/locations', methods=['GET'])
