@@ -93,15 +93,26 @@
                         <i class="fas fa-search"></i>
                         <input type="text" placeholder="Search jobs..." id="globalSearch">
                     </div>
-                    <button class="btn btn-primary" id="refreshJobs">
+                    <!-- Re-reads the current view from the API. It does NOT
+                         run discovery — "Refresh jobs now" in the banner does
+                         that, and conflating the two is how "I refreshed and
+                         nothing changed" starts. -->
+                    <button class="btn btn-ghost" id="refreshJobs" title="Re-read this view from the database">
                         <i class="fas fa-sync-alt"></i>
-                        <span>Refresh</span>
+                        <span>Reload view</span>
                     </button>
                 </div>
             </header>
 
             <!-- Today View — answers "what should I apply to today?" -->
             <section class="view active" id="todayView">
+                <!-- Refresh banner. Says when the database last changed and
+                     when it changes next, so "is this current?" never has to
+                     be guessed. Populated from /api/refresh/status. -->
+                <div class="refresh-banner" id="refreshBanner" aria-live="polite">
+                    <div class="refresh-loading"><i class="fas fa-spinner fa-spin"></i> Checking refresh status…</div>
+                </div>
+
                 <div class="briefing-header">
                     <div>
                         <h2 class="briefing-greeting" id="briefingGreeting">Good morning</h2>
@@ -346,11 +357,18 @@
                             <option value="manual">Manual</option>
                         </select>
                         <select id="sortFilter" class="filter-select">
-                            <option value="final_score" selected>Best for me (final score)</option>
+                            <!-- Default. Freshness bands first, relevance
+                                 within each band — so a strong match posted
+                                 yesterday is not buried under a mediocre one
+                                 that has been accumulating score for weeks.
+                                 No stored score is changed by this. -->
+                            <option value="fresh_first" selected>Fresh &amp; relevant (default)</option>
+                            <option value="final_score">Best for me (final score)</option>
                             <option value="candidate_match">Match score</option>
                             <option value="opportunity">Opportunity</option>
                             <option value="quality">Listing quality</option>
-                            <option value="freshness">Freshest</option>
+                            <option value="freshness">Freshest posted</option>
+                            <option value="newest_found">Newest found</option>
                             <option value="priority">Apply priority</option>
                             <option value="rank_score">Rank (legacy)</option>
                             <option value="date">Date posted</option>

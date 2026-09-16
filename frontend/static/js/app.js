@@ -5,6 +5,7 @@ const state = {
     jobs: [],
     stats: {},
     briefing: null,
+    refresh: null,
     sourceConfig: [],
     currentPage: 1,
     totalPages: 1,
@@ -14,7 +15,9 @@ const state = {
         status: '',
         dateFilter: '',
         search: '',
-        sortBy: 'final_score',
+        // Fresh-first by default (§13): the Jobs page must not open on the
+        // same weeks-old listings every time.
+        sortBy: 'fresh_first',
         targetStatesOnly: false,
         realisticOnly: true,
         sponsorshipStatus: '',
@@ -341,6 +344,9 @@ function initToday() {
                 pollScrapeUntilDone(() => {
                     runNow.disabled = false;
                     runNow.innerHTML = '<i class="fas fa-bolt"></i><span>Run search now</span>';
+                    // loadToday() reloads the banner too, so the "last
+                    // refresh" line can never disagree with the run that just
+                    // finished.
                     loadToday();
                 });
             } catch (err) {
@@ -389,6 +395,7 @@ async function loadToday() {
         renderSmartJobList('todayJobsList', data.top_jobs);
         loadDashboardSections();
         loadAttention();
+        loadRefreshBanner();
         updateNavBadges(data.counts);
     } catch (err) {
         showLoadError(
@@ -397,6 +404,250 @@ async function loadToday() {
             loadToday,
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Refresh banner — "is what I am looking at current?"
+// ---------------------------------------------------------------------------
+// Every number here comes from /api/refresh/status, which reads the persisted
+// run history. Nothing is derived from "the page just loaded", so the answer
+// is the same after a restart as it was before one.
+
+const refreshState = { polling: false, lastResult: null };
+
+async function loadRefreshBanner() {
+    const el = document.getElementById('refreshBanner');
+    if (!el) return null;
+    try {
+        const data = await fetchAPI('/refresh/status');
+        state.refresh = data;
+        renderRefreshBanner(data);
+        return data;
+    } catch (err) {
+        el.innerHTML = `<div class="refresh-line refresh-error">
+            Could not read refresh status: ${escapeHtml(err.message || 'unknown error')}
+        </div>`;
+        return null;
+    }
+}
+
+function renderRefreshBanner(data) {
+    const el = document.getElementById('refreshBanner');
+    if (!el) return;
+
+    const last = data.last_run;
+    const lastOk = data.last_successful_run;
+    const failed = data.last_failed_run;
+    const sched = data.schedule || {};
+    const pool = data.pool || {};
+    const fresh = pool.freshness || {};
+    const newSince = data.new_since || {};
+
+    // --- line 1: when did it last update, when does it update next ---
+    const lastText = lastOk
+        ? `Last refresh: <strong>${escapeHtml(lastOk.age_text)} ago</strong>`
+        : `Last refresh: <strong>never</strong>`;
+    const nextText = data.in_progress
+        ? `<span class="pill pill-info"><i class="fas fa-spinner fa-spin"></i> Refreshing now</span>`
+        : sched.next_run_in_text
+            ? `Next refresh: <strong>in ${escapeHtml(sched.next_run_in_text)}</strong>`
+            : sched.enabled
+                ? `Next refresh: <strong>scheduled</strong>`
+                : `<span class="pill pill-warn">Automatic refresh is off</span>`;
+    const cadence = sched.interval_hours
+        ? `<span class="refresh-cadence">every ${sched.interval_hours}h</span>`
+        : '';
+
+    // --- line 2: what the last refresh actually did ---
+    let resultLine = '<span class="muted-note">No refresh has been recorded yet.</span>';
+    if (last) {
+        const statusPill = {
+            completed: '<span class="pill pill-ok">Completed</span>',
+            failed: '<span class="pill pill-risk">Failed</span>',
+            interrupted: '<span class="pill pill-warn">Interrupted</span>',
+            running: '<span class="pill pill-info">Running</span>',
+        }[last.status] || `<span class="pill pill-muted">${escapeHtml(last.status || '—')}</span>`;
+        resultLine = `
+            ${statusPill}
+            <span class="refresh-trigger">${escapeHtml(last.trigger || 'manual')}</span>
+            <span class="refresh-counts">
+                Sources ${last.sources_successful}/${last.sources_attempted} ok${
+                    last.sources_empty ? ` · ${last.sources_empty} empty` : ''}${
+                    last.sources_failed ? ` · ${last.sources_failed} failed` : ''}${
+                    last.sources_disabled ? ` · ${last.sources_disabled} disabled` : ''}
+                &nbsp;|&nbsp;
+                <strong>${last.new_jobs} new</strong> ·
+                ${last.existing_refreshed} existing refreshed ·
+                ${last.rejected} rejected ·
+                ${last.too_old} too old
+            </span>
+            ${last.completed_at
+                ? `<span class="refresh-when">${formatDate(last.completed_at)}</span>` : ''}`;
+    }
+
+    // --- line 3: the pool as it stands, plus anything new since last visit ---
+    const closedStale = pool.hidden_by_default || 0;
+    const poolLine = `
+        <span class="refresh-pool">
+            Pool: ${pool.visible ?? pool.total ?? 0} shown of ${pool.total || 0} kept ·
+            ${fresh.NEW || 0} new · ${fresh.RECENT || 0} recent ·
+            ${fresh.AGING || 0} aging · ${fresh.STALE || 0} stale ·
+            ${fresh.UNKNOWN || 0} undated
+            ${closedStale ? ` · ${closedStale} closed/stale (kept, not shown by default)` : ''}
+        </span>`;
+
+    const newChip = newSince.count
+        ? `<button class="pill pill-new" id="refreshNewChip"
+                   title="Discovered since ${escapeAttr(newSince.since || '')} — based on first_seen, not on a score change">
+             ${newSince.count} new since your last visit</button>`
+        : '';
+
+    const failNote = (failed && (!lastOk || failed.id !== lastOk.id))
+        ? `<div class="refresh-line refresh-failnote">
+             Last failure: ${escapeHtml(failed.age_text || '')} ago (${escapeHtml(failed.trigger || '')})${
+               failed.error_summary
+                 ? ` — ${escapeHtml(String(failed.error_summary).slice(0, 160))}` : ''}
+           </div>`
+        : '';
+
+    el.innerHTML = `
+        <div class="refresh-line refresh-headline">
+            <span class="refresh-clock"><i class="fas fa-rotate"></i> ${lastText}</span>
+            <span class="refresh-sep">·</span>
+            <span class="refresh-next">${nextText} ${cadence}</span>
+            <span class="refresh-actions">
+                ${newChip}
+                <button class="btn btn-sm btn-primary" id="refreshNowBtn"
+                        ${data.in_progress ? 'disabled' : ''}>
+                    <i class="fas ${data.in_progress ? 'fa-spinner fa-spin' : 'fa-sync-alt'}"></i>
+                    <span>${data.in_progress ? 'Refreshing…' : 'Refresh jobs now'}</span>
+                </button>
+            </span>
+        </div>
+        <div class="refresh-line refresh-result">${resultLine}</div>
+        <div class="refresh-line refresh-poolline">${poolLine}</div>
+        ${failNote}
+        ${refreshState.lastResult ? renderRefreshReceipt(refreshState.lastResult) : ''}`;
+
+    const btn = document.getElementById('refreshNowBtn');
+    if (btn) btn.addEventListener('click', triggerRefreshNow);
+    const chip = document.getElementById('refreshNewChip');
+    if (chip) {
+        chip.addEventListener('click', async () => {
+            await fetchAPI('/refresh/seen', { method: 'POST' });
+            loadRefreshBanner();
+        });
+    }
+
+    // A refresh that started elsewhere (the scheduler, another tab) still ends
+    // with this page up to date.
+    if (data.in_progress && !refreshState.polling) pollRefreshUntilDone();
+}
+
+/** The per-source receipt for the refresh this page just triggered. */
+function renderRefreshReceipt(run) {
+    const rows = (run.sources || []).map(s => `
+        <tr class="src-${escapeAttr(s.status)}">
+            <td>${escapeHtml(s.label || s.source)}</td>
+            <td><span class="pill pill-${{
+                success: 'ok', empty: 'muted', failed: 'risk', disabled: 'warn',
+            }[s.status] || 'muted'}">${escapeHtml(s.status)}</span></td>
+            <td>${s.discovered}</td>
+            <td><strong>${s.new}</strong></td>
+            <td>${s.duplicates}</td>
+            <td class="src-msg">${escapeHtml(s.error || s.message || '')}</td>
+        </tr>`).join('');
+    return `
+        <details class="refresh-receipt" open>
+            <summary>Refresh completed — ${run.new_jobs} new,
+                ${run.existing_refreshed} existing refreshed,
+                ${run.sources_successful}/${run.sources_attempted} sources ok</summary>
+            <table class="refresh-table">
+                <thead><tr><th>Source</th><th>Status</th><th>Discovered</th>
+                    <th>New</th><th>Dupes</th><th>Note</th></tr></thead>
+                <tbody>${rows}</tbody>
+            </table>
+        </details>`;
+}
+
+/** Start a real discovery run. Not a rescore — this hits every enabled source. */
+async function triggerRefreshNow() {
+    const btn = document.getElementById('refreshNowBtn');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>Refreshing…</span>';
+    }
+    try {
+        await fetchAPI('/refresh/now', { method: 'POST', body: JSON.stringify({}) });
+        showToast('Refresh started — fetching every enabled source', 'success');
+        pollRefreshUntilDone();
+    } catch (err) {
+        // 409 means the scheduler already has the slot. That is not an error
+        // worth alarming about; it is the overlap guard doing its job.
+        const message = err.message || 'Could not start the refresh';
+        showToast(message, /already running/i.test(message) ? 'info' : 'error');
+        loadRefreshBanner();
+    }
+}
+
+/** Poll until the run finishes, then reload every view that reads the pool. */
+function pollRefreshUntilDone() {
+    if (refreshState.polling) return;
+    refreshState.polling = true;
+    // 3s is frequent enough to feel live and slow enough not to hammer a
+    // server that is already busy scraping.
+    const tick = async () => {
+        try {
+            const data = await fetchAPI('/refresh/status');
+            renderRefreshBannerQuiet(data);
+            if (data.in_progress) {
+                setTimeout(tick, 3000);
+                return;
+            }
+            refreshState.polling = false;
+            refreshState.lastResult = data.last_run;
+            showToast(
+                data.last_run && data.last_run.status === 'completed'
+                    ? `Refresh complete — ${data.last_run.new_jobs} new job(s)`
+                    : 'Refresh finished with errors — see the banner',
+                data.last_run && data.last_run.status === 'completed' ? 'success' : 'error',
+            );
+            // The database changed underneath every open view, so reload them
+            // rather than leaving the page showing the pre-refresh state.
+            await reloadAfterRefresh();
+        } catch (err) {
+            setTimeout(tick, 5000);
+        }
+    };
+    setTimeout(tick, 2000);
+}
+
+/** Update the banner mid-run without rebinding buttons on every tick. */
+function renderRefreshBannerQuiet(data) {
+    state.refresh = data;
+    const progress = (data.current || {}).progress || {};
+    const el = document.getElementById('refreshBanner');
+    const line = el && el.querySelector('.refresh-result');
+    if (!line) return;
+    const done = (progress.sources_done || []).length;
+    line.innerHTML = `
+        <span class="pill pill-info"><i class="fas fa-spinner fa-spin"></i> Running</span>
+        <span class="refresh-counts">
+            ${done}/${progress.sources_total || '?'} sources ·
+            <strong>${progress.total_new_jobs || 0} new</strong> so far
+        </span>
+        <span class="refresh-when">${escapeHtml((data.current || {}).message || '')}</span>`;
+}
+
+/** Everything that reads the job pool, re-read from the database. */
+async function reloadAfterRefresh() {
+    await loadRefreshBanner();
+    // loadToday() also refreshes the dashboard sections and nav badges, so
+    // the whole Today view reflects the post-refresh database.
+    const reloads = [loadToday()];
+    if (state.currentView === 'jobs') reloads.push(loadJobs());
+    if (state.currentView === 'dashboard') reloads.push(loadDashboard());
+    await Promise.allSettled(reloads);
 }
 
 // ---------------------------------------------------------------------------
@@ -1760,7 +2011,7 @@ async function loadJobs() {
         const params = new URLSearchParams({
             page: state.currentPage,
             per_page: 20,
-            sort_by: state.filters.sortBy || 'final_score',
+            sort_by: state.filters.sortBy || 'fresh_first',
             ...(state.filters.source && { source: state.filters.source }),
             ...(state.filters.location && { location: state.filters.location }),
             ...(state.filters.status && { status: state.filters.status }),
@@ -1964,7 +2215,7 @@ function initFilters() {
     document.getElementById('clearFilters').addEventListener('click', () => {
         state.filters = {
             source: '', location: '', status: '', dateFilter: '', search: '',
-            sortBy: 'final_score', targetStatesOnly: false, realisticOnly: true,
+            sortBy: 'fresh_first', targetStatesOnly: false, realisticOnly: true,
             sponsorshipStatus: '', roleTier: '', minMatch: '', applyVerified: false,
             // Clearing returns to the *default* scope, not to "everything" —
             // §8 says the default view leads with fresh full-time postings.
