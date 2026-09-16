@@ -2333,8 +2333,31 @@ def scrape_status():
 def get_schedule():
     from backend import scheduler as scheduler_module
 
+    from services import refresh as refresh_service
+
     row = Preference.query.filter_by(key='schedule').first()
     settings = row.parsed if row else None
+
+    # `scheduler.status()` reports in-memory facts, which are empty in a
+    # process that has not itself run a scrape yet. Left alone, this endpoint
+    # said "last run: never" while /api/refresh/status — reading the same
+    # database — named the run. Fall back to the persisted history so the two
+    # cannot disagree, and label which one is being reported.
+    status = dict(scheduler_module.status())
+    if not status.get('last_run_at'):
+        latest = (refresh_service.last_runs(SearchRun, limit=1) or [None])[0]
+        persisted = refresh_service.summarize_run(latest, SourceRun)
+        if persisted:
+            status.update({
+                'last_run_at': persisted['completed_at'] or persisted['started_at'],
+                'last_run_status': persisted['status'],
+                'last_run_trigger': persisted['trigger'],
+                'last_run_new_jobs': persisted['new_jobs'],
+                'last_run_source': 'search_run_history',
+            })
+    else:
+        status['last_run_source'] = 'this_process'
+
     return jsonify({
         'settings': settings or {
             'enabled': Config.SCHEDULE_ENABLED,
@@ -2347,7 +2370,7 @@ def get_schedule():
         },
         'next_run': scheduler_module.next_run_time(),
         # Whether it is actually up, when it last ran, and whether that failed.
-        'status': scheduler_module.status(),
+        'status': status,
     })
 
 

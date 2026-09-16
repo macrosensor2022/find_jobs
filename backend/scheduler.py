@@ -563,6 +563,11 @@ def status():
         'last_run_trigger': snapshot.get('last_trigger'),
         'last_run_new_jobs': snapshot.get('last_new_jobs'),
         'last_run_error': snapshot.get('last_error'),
+        # A tick that stood down rather than overlapping a running scrape.
+        'last_skipped_at': snapshot.get('last_skipped_at'),
+        'last_skipped_trigger': snapshot.get('last_skipped_trigger'),
+        'last_skipped_reason': snapshot.get('last_skipped_reason'),
+        'skipped_count': snapshot.get('skipped_count') or 0,
         # The scheduler lives inside the Flask process. Closing the terminal
         # that runs `python run.py` stops it; nothing runs while the app is down.
         'requires_app_running': True,

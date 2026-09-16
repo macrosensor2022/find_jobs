@@ -438,6 +438,31 @@ class ApiAgreement(RefreshApiTestCase):
         self.assertEqual(after['total'], before['total'] + 1)
         self.assertEqual(after['visible'], before['visible'])
 
+    def test_schedule_and_refresh_agree_about_the_last_run(self):
+        """A fresh process has no in-memory run; both must still name it."""
+        scrape_state._state.update({'last_completed_at': None,
+                                    'last_status': None, 'last_trigger': None})
+        self.add_run(status='completed', started=_ago(hours=1),
+                     completed=_ago(hours=1))
+        schedule = self.client.get('/api/schedule').get_json()['status']
+        refresh = self.client.get('/api/refresh/status').get_json()['last_run']
+        self.assertEqual(schedule['last_run_at'], refresh['completed_at'])
+        self.assertEqual(schedule['last_run_trigger'], refresh['trigger'])
+        self.assertEqual(schedule['last_run_source'], 'search_run_history')
+
+    def test_schedule_prefers_this_process_when_it_has_run_one(self):
+        scrape_state._state.update({
+            'last_completed_at': _now().isoformat(),
+            'last_status': 'completed', 'last_trigger': 'scheduled',
+        })
+        try:
+            status = self.client.get('/api/schedule').get_json()['status']
+            self.assertEqual(status['last_run_source'], 'this_process')
+        finally:
+            scrape_state._state.update({'last_completed_at': None,
+                                        'last_status': None,
+                                        'last_trigger': None})
+
     def test_a_new_job_shows_up_without_restarting_anything(self):
         before = self.client.get('/api/refresh/status').get_json()['pool']['total']
         self.add(title='Just discovered', first_seen=_now(), date_scraped=_now(),
