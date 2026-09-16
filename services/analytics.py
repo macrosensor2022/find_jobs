@@ -160,22 +160,36 @@ def employer_radar(db, Job, days=30, limit=12):
         )
         .group_by(Job.company)
         .order_by(func.count(Job.id).desc())
-        .limit(limit)
+        # Over-fetch a little: placeholder employers are dropped below in
+        # Python, and without the margin doing so would shorten the list.
+        .limit(limit + 4)
         .all()
     )
-    active = [
-        {
+    # Sources that withhold the employer share one placeholder across every
+    # listing. Grouping on it produces a row that reads like a single company
+    # with N openings, which is exactly the thing this panel must not invent.
+    # The postings stay in the pool and stay searchable; they simply are not an
+    # employer, so they are not ranked as one.
+    from services.dedupe import is_undisclosed_company
+
+    active, undisclosed = [], 0
+    for company, roles, strong, verified in rows:
+        if not company:
+            continue
+        if is_undisclosed_company(company):
+            undisclosed += int(roles)
+            continue
+        active.append({
             'company': company,
             'open_roles': int(roles),
             'strong_matches': int(strong or 0),
             'verified_apply_links': int(verified or 0),
             'direct_hire': (verified or 0) >= (roles or 0) / 2,
-        }
-        for company, roles, strong, verified in rows if company
-    ]
+        })
     return {
-        'active_employers': active,
+        'active_employers': active[:limit],
         'window_days': days,
+        'undisclosed_employer_roles': undisclosed,
         'note': 'Counts real stored postings only, in the full-time target lanes.',
     }
 

@@ -965,7 +965,23 @@ class Config:
     SCHEDULE_HOUR = int(os.getenv('SCHEDULE_HOUR', '7'))
     SCHEDULE_MINUTE = int(os.getenv('SCHEDULE_MINUTE', '0'))
     SCHEDULE_TIMEZONE = os.getenv('SCHEDULE_TIMEZONE', 'America/New_York')
-    SCHEDULE_INTERVAL_HOURS = float(os.getenv('SCHEDULE_INTERVAL_HOURS', '3'))
+    # Seven hours. Long enough that consecutive runs see genuinely different
+    # listings (Foorilla's public window is ~9h, so the cycles overlap rather
+    # than leave a gap), short enough that the dashboard is never more than
+    # a third of a day behind the sources.
+    SCHEDULE_INTERVAL_HOURS = float(os.getenv('SCHEDULE_INTERVAL_HOURS', '7'))
+
+    # Run one discovery pass shortly after the app starts, so opening the site
+    # after it has been down does not show yesterday's jobs until the next
+    # interval elapses. Suppressed when a run already completed within
+    # SCHEDULE_STARTUP_GRACE_HOURS, so restarting the dev server in a loop does
+    # not re-scrape every time.
+    SCHEDULE_RUN_ON_STARTUP = os.getenv(
+        'SCHEDULE_RUN_ON_STARTUP', 'true').lower() == 'true'
+    SCHEDULE_STARTUP_DELAY_SECONDS = int(
+        os.getenv('SCHEDULE_STARTUP_DELAY_SECONDS', '20'))
+    SCHEDULE_STARTUP_GRACE_HOURS = float(
+        os.getenv('SCHEDULE_STARTUP_GRACE_HOURS', '7'))
 
     # Maps a stored `schedule` preference key to the environment variable that
     # overrides it. See `env_is_set` for the precedence rule.
@@ -978,14 +994,23 @@ class Config:
         'timezone': 'SCHEDULE_TIMEZONE',
     }
 
+    #: Floor for the refresh interval, whatever a stored preference says. A
+    #: zero or negative value would turn the scheduler into a busy loop, and
+    #: anything under an hour re-fetches the same listings for nothing.
+    SCHEDULE_MIN_INTERVAL_HOURS = float(
+        os.getenv('SCHEDULE_MIN_INTERVAL_HOURS', '1'))
+
     @staticmethod
     def env_overrides(name):
         """True when `name` was explicitly set in the environment."""
         return env_is_set(name)
 
-    # Sources used by the scheduled daily run (NUWorks + LinkedIn excluded)
+    # Sources used by the scheduled run (NUWorks + LinkedIn excluded).
+    # `foorilla` leads because its public feed is ordered newest-first and only
+    # reaches back about nine hours — it is the source most likely to carry a
+    # posting nothing else has yet.
     DAILY_SOURCES = [
-        'github_newgrad', 'ats', 'adzuna', 'jsearch',
+        'foorilla', 'github_newgrad', 'ats', 'adzuna', 'jsearch',
         'remoteok', 'themuse', 'remotive', 'arbeitnow',
     ]
 
@@ -1003,7 +1028,23 @@ class Config:
     ENABLE_ADZUNA = os.getenv('ENABLE_ADZUNA', 'true').lower() == 'true'
     ENABLE_JSEARCH = os.getenv('ENABLE_JSEARCH', 'true').lower() == 'true'
     ENABLE_LINKEDIN = os.getenv('ENABLE_LINKEDIN', 'false').lower() == 'true'
+    ENABLE_FOORILLA = os.getenv('ENABLE_FOORILLA', 'true').lower() == 'true'
     # NUWorks uses NUWORKS_ENABLED (defined above) — one switch, not two.
+
+    # ---- Foorilla ------------------------------------------------------------
+    # Anonymous access to foorilla.com's public hiring pages. The documented
+    # REST API and the CSV/JSON export both require a paid PRO+ API key, which
+    # this project does not have; see scrapers/foorilla_scraper.py.
+    #
+    # Page 3 of the public feed is "Sign in to view more", so two pages (100
+    # listings, roughly the last nine hours of intake) is the real ceiling, not
+    # a self-imposed limit. FOORILLA_DETAIL_BUDGET bounds the follow-up fetches
+    # that supply `Published:` dates — the only trustworthy posting date the
+    # source offers.
+    FOORILLA_MAX_PAGES = int(os.getenv('FOORILLA_MAX_PAGES', '2'))
+    FOORILLA_DETAIL_BUDGET = int(os.getenv('FOORILLA_DETAIL_BUDGET', '40'))
+    FOORILLA_REQUEST_DELAY = float(os.getenv('FOORILLA_REQUEST_DELAY', '1.0'))
+    FOORILLA_TIMEOUT = int(os.getenv('FOORILLA_TIMEOUT', '30'))
 
     # Per-source metadata. `requires` lists Config attributes that must be
     # non-empty for the source to run; `enable_flag` is the on/off switch.
@@ -1051,6 +1092,15 @@ class Config:
         'linkedin': {
             'label': 'LinkedIn',
             'kind': 'web', 'enable_flag': 'ENABLE_LINKEDIN', 'requires': [],
+        },
+        'foorilla': {
+            'label': 'Foorilla (public hiring feed)',
+            'kind': 'web', 'enable_flag': 'ENABLE_FOORILLA', 'requires': [],
+            'signup_url': 'https://foorilla.com/api/',
+            # Anonymous access never shows the employer name and stops after
+            # 100 listings. Recorded here so the Sources page can say so.
+            'notes': 'Anonymous access: employer name redacted, 2 pages max. '
+                     'The API and bulk export need a paid PRO+ key.',
         },
         'nuworks': {
             'label': 'NUWorks',

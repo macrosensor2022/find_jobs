@@ -18,6 +18,7 @@ from scrapers.ats_scraper import AtsBoardScraper, GreenhouseScraper, LeverScrape
 from scrapers.adzuna_scraper import AdzunaScraper
 from scrapers.jsearch_scraper import JSearchScraper
 from scrapers.github_simplify_scraper import GithubNewGradScraper, GithubInternScraper
+from scrapers.foorilla_scraper import FoorillaScraper
 from scrapers.profile_matcher import ProfileMatcher
 from scrapers.sponsorship_data import lookup_employer
 from scrapers.location_utils import (
@@ -35,7 +36,8 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     NUWorksScraper = None
 from services.dedupe import (
-    build_dedupe_key, normalize_url, prefer as prefer_source,
+    build_dedupe_key, is_undisclosed_company, normalize_url,
+    prefer as prefer_source,
 )
 from services.freshness import is_expired as freshness_is_expired
 from services.ranking import apply_to_model, score_job
@@ -72,6 +74,7 @@ class JobScraperManager:
             'jsearch': JSearchScraper(),
             'github_newgrad': GithubNewGradScraper(),
             'github_intern': GithubInternScraper(),
+            'foorilla': FoorillaScraper(),
         }
         self.nuworks_scraper = None
         self._watchlist_cache = None
@@ -392,7 +395,11 @@ class JobScraperManager:
             if existing:
                 return existing
 
-        if company and title:
+        # Company+title is only an identity when the company is a real name.
+        # Sources that withhold the employer (Foorilla's public feed) share one
+        # placeholder across every listing, so matching on it would fold
+        # unrelated "Data Engineer" postings into a single row.
+        if company and title and not is_undisclosed_company(company):
             norm = _normalize_title(title)
             candidates = Job.query.filter(
                 Job.company.ilike(company),
@@ -405,6 +412,13 @@ class JobScraperManager:
                     if location.lower() in (c.location or '').lower() or \
                        (c.location or '').lower() in location.lower():
                         return c
+
+        if is_undisclosed_company(company) and external_id:
+            # Nothing left to match on that is actually an identity. The
+            # source-specific id was checked first and did not hit, so this is
+            # a new posting — not the same job as some other untitled-employer
+            # row that happens to share a title and a city.
+            return None
 
         return Job.query.filter_by(
             source=source,
@@ -518,7 +532,7 @@ class JobScraperManager:
         
         api_scrapers = ['remoteok', 'themuse', 'arbeitnow', 'usajobs', 'remotive',
                         'ats', 'greenhouse', 'lever', 'ashby', 'adzuna', 'jsearch',
-                        'github_newgrad', 'github_intern']
+                        'github_newgrad', 'github_intern', 'foorilla']
 
         if source in api_scrapers:
             log = SearchLog(
@@ -533,7 +547,7 @@ class JobScraperManager:
             try:
                 all_jobs = []
                 if source in ('ats', 'greenhouse', 'lever', 'ashby', 'adzuna', 'jsearch',
-                              'github_newgrad', 'github_intern'):
+                              'github_newgrad', 'github_intern', 'foorilla'):
                     # One budgeted fan-out pass (scrape ignores keyword loops)
                     scraper_obj = self.scrapers[source]
                     if hasattr(scraper_obj, 'scrape'):
@@ -555,7 +569,11 @@ class JobScraperManager:
                         all_jobs.extend(jobs)
                 
                 if source in ('ats', 'greenhouse', 'lever', 'ashby', 'adzuna', 'jsearch',
-                              'github_newgrad', 'github_intern'):
+                              'github_newgrad', 'github_intern', 'foorilla'):
+                    # These adapters already applied the location policy
+                    # themselves (Foorilla's US gate is deliberately
+                    # conservative), so re-filtering here would drop
+                    # legitimate rows on a second, coarser test.
                     location_filtered = all_jobs
                 else:
                     location_filtered = [
@@ -1099,6 +1117,7 @@ class JobScraperManager:
 
         # Fast API / ATS / GitHub feeds first; LinkedIn last (slow + flaky DNS)
         priority = [
+            'foorilla',
             'github_newgrad', 'github_intern',
             'adzuna', 'jsearch', 'ats', 'greenhouse', 'lever', 'ashby',
             'remoteok', 'themuse', 'remotive', 'arbeitnow', 'usajobs',

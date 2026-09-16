@@ -15,8 +15,25 @@ SOURCE_PRIORITY = {
     'github_newgrad': 80, 'github_intern': 78,
     'themuse': 60, 'remotive': 55, 'remoteok': 55, 'arbeitnow': 50,
     'adzuna': 40, 'jsearch': 35,
+    # Foorilla's public feed never names the employer, so any source that does
+    # is the better record of the same posting.
+    'foorilla': 32,
     'linkedin': 30, 'nuworks': 25,
 }
+
+#: Substrings that mark a stored company value as "the source did not say".
+#: A sentinel like this is shared by every listing from that source, so it is
+#: *not* an identity: two different employers both hiring a "Data Engineer"
+#: would otherwise collapse into one row. See `is_undisclosed_company`.
+UNDISCLOSED_COMPANY_MARKERS = ('undisclosed', 'confidential', 'not disclosed')
+
+
+def is_undisclosed_company(company):
+    """True when `company` is a placeholder rather than a real employer name."""
+    text = (company or '').strip().lower()
+    if not text:
+        return True
+    return any(marker in text for marker in UNDISCLOSED_COMPANY_MARKERS)
 
 _COMPANY_SUFFIXES = re.compile(
     r'\b(inc|incorporated|llc|l\.l\.c|ltd|limited|corp|corporation|co|company|'
@@ -85,7 +102,14 @@ def location_token(location):
 def build_dedupe_key(job):
     """Stable identity for a posting, independent of which source found it."""
     get = job.get if isinstance(job, dict) else lambda k, d=None: getattr(job, k, d)
-    company = normalize_company(get('company'))
+    raw_company = get('company')
+    # An undisclosed employer is not an identity. Keying on it would give every
+    # "Data Engineer" from that source the same dedupe key and merge unrelated
+    # postings; the URL below is a real identifier for each one.
+    company = (
+        '' if is_undisclosed_company(raw_company)
+        else normalize_company(raw_company)
+    )
     title = normalize_title(get('title'))
     where = location_token(get('location'))
     if not company or not title:
