@@ -565,6 +565,10 @@ app.config.from_object(Config)
 CORS(app)
 db.init_app(app)
 
+# Founder contacts view: reads JobHunt's founder-enrichment exports (JOBHUNT_DIR).
+from backend.founder_contacts import founder_contacts_bp  # noqa: E402
+app.register_blueprint(founder_contacts_bp)
+
 
 @app.after_request
 def _no_store_api_responses(response):
