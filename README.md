@@ -60,7 +60,7 @@ Sources ──► JobScraperManager ──► normalize ──► filter/score �
                                                           verification ──► Flask API
                                                                              │
                                                                              ▼
-                                          Today · Jobs · Applications · Insights · Scraper
+                                Today · Jobs · Applications · Insights · Scraper · Founders
 ```
 
 | Layer | Technology |
@@ -82,7 +82,15 @@ Key modules:
 | `services/maintenance.py` | Recomputes derived freshness columns against *now* |
 | `services/source_health.py` | Which sources can run, and why the others cannot |
 | `services/verification.py` | Apply-URL checks: verified / dead / blocked / redirected |
+| `services/lifecycle.py` | Derived job status: ACTIVE / CLOSED / STALE / NEEDS_VERIFICATION |
+| `services/priority.py` | The five priority bands and the confidence-aware blend |
+| `services/dashboard.py` | Today's read model: priority sections, family / freshness / lifecycle counts |
+| `services/discovery.py` | Rotating family × industry × location query plan; every family, every run |
+| `services/enrichment.py` | Fetches full descriptions from Greenhouse / Lever / Ashby / SmartRecruiters / Workday |
+| `services/role_family.py` | Classifies postings into the seven career families |
+| `services/refresh.py` | "Is the site current?" — last / next refresh, per-source outcome, pool counts |
 | `backend/scrape_state.py` | One process-wide scrape slot, shared by UI and scheduler |
+| `backend/founder_contacts.py` | Founder Contacts page + API (reads JobHunt exports) |
 
 ---
 
@@ -163,7 +171,7 @@ or rediscovery time.
 |--------|------|------------|---------|
 | GitHub New Grad (SimplifyJobs) | JSON feed | No | on |
 | GitHub Internships | JSON feed | No | **off** |
-| Company ATS (Greenhouse / Lever / Ashby) | API | No | on |
+| Company ATS (Greenhouse / Lever / Ashby) | API | No | on (every board slug is checked — `scripts/verify_ats_boards.py`) |
 | RemoteOK / The Muse / Remotive / Arbeitnow | API | No | on |
 | Adzuna | API | `ADZUNA_APP_ID` + `ADZUNA_APP_KEY` | on if keyed |
 | JSearch (RapidAPI) | API | `JSEARCH_API_KEY` | on if keyed |
@@ -199,6 +207,25 @@ the reason — it never reports a misleading "0 jobs".
 ```
 FINAL = (0.70 x candidate_match + 0.30 x opportunity) x quality_multiplier
 ```
+
+Four scores are kept deliberately separate:
+
+| Score | Question it answers |
+|-------|---------------------|
+| `candidate_match_score` | How well do I fit this posting? |
+| `opportunity_score` | How attractive is it (freshness, company, competition)? |
+| `hidden_role_score` | Would I have missed it — a fitting role under an unobvious title? |
+| `discovery_score` | How hard was it to find? (takes no fit input at all) |
+
+`final_score` blends only match, opportunity and quality. Hidden-role and
+discovery reach the ranking only as small capped bonuses, and only for jobs
+that already fit (match ≥ 55).
+
+Every job lands in one of five bands — **APPLY NOW**, **HIGH PRIORITY**,
+**REVIEW**, **LOW PRIORITY**, **SKIP**. A posting whose description was too thin
+to check is *provisional* and always shows as **REVIEW**: neither "apply" nor
+"skip" is claimed without evidence. Its numeric score still orders the list.
+The same clamp applies to postings outside the US.
 
 `config/settings.py` holds the candidate profile (`EDUCATION`, `EXPERIENCE`,
 `PROFILE_SKILLS`, `ROLE_TIERS`, `TARGET_STATES` / `EXCLUDED_STATES`) that the
@@ -282,6 +309,33 @@ swallowed.
 The same figures are on the Today page in the refresh banner. "New" is keyed on
 `first_seen`, which never moves when a job is rediscovered — a job cannot
 become new again by being found a second time, or by having its score change.
+
+---
+
+## Founder Contacts
+
+A separate page at **http://localhost:8080/founders** (linked from the sidebar)
+for browsing startup founder contacts produced by the companion **JobHunt**
+project's `tools/enrich_founders.py`.
+
+* It **reads** `<JOBHUNT_DIR>/data/founder_enrichment/<version>/`, where
+  `latest.json` names the current export. Set `JOBHUNT_DIR` (default
+  `D:\JobHunt`) to point it elsewhere. No export means an empty page that
+  says how to create one.
+* Each contact shows its verification status — *verified*, *publicly found*,
+  *inferred*, *needs manual review*, *invalid*, *not found* — and the evidence
+  behind it. An inferred address is labelled as a guess, never as confirmed.
+* Approve / reject / note decisions are saved to `manual_reviews.json` and
+  never change a contact's verification status.
+* **Export CSV** downloads the filtered view (formula-injection safe).
+* Nothing on this page sends email.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/founders` | Contacts, filterable by `status`, `email_type`, `priority`, `review`, `q`, `best_only`, `hide_invalid` |
+| `GET /api/founders/summary` | Report for the current export plus review counts |
+| `POST /api/founders/<id>/review` | Record `{"decision": "approved"\|"rejected"\|"pending", "note": "..."}` |
+| `GET /api/founders/export.csv` | CSV of the filtered view |
 
 ---
 
