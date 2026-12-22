@@ -41,7 +41,13 @@ stores 80 you could actually apply to.
 - **A source that cannot run says why.** Missing API key, switched off, or
   failing — never "succeeded with 0 jobs".
 - **Sponsorship status is evidence-backed** (green / yellow / red / unknown).
-  No evidence means `unknown`.
+  No evidence means `unknown`. A bare "we do not sponsor" is not an OPT
+  refusal — post-completion OPT needs no sponsorship — so it stays a question
+  for the recruiter, not a verdict.
+- **Eligibility gates the band, never the score.** A hard failure lands in
+  SKIP with the quoted reason; anything unknown holds the job at REVIEW.
+- **A metered API call is counted before it is sent.** Unknown usage is not
+  permission to spend.
 
 ---
 
@@ -86,7 +92,13 @@ Key modules:
 | `services/priority.py` | The five priority bands and the confidence-aware blend |
 | `services/dashboard.py` | Today's read model: priority sections, family / freshness / lifecycle counts |
 | `services/discovery.py` | Rotating family × industry × location query plan; every family, every run |
-| `services/enrichment.py` | Fetches full descriptions from Greenhouse / Lever / Ashby / SmartRecruiters / Workday |
+| `services/enrichment.py` | Fetches full descriptions from Greenhouse / Lever / Ashby / SmartRecruiters / Workday / Oracle |
+| `services/eligibility.py` | `failed` / `needs_review` / `ready` verdict: authorization, OPT, STEM OPT, timing, experience, link |
+| `services/posting_facts.py` | One extractor for cohort, degree, graduation / start windows, work arrangement, authorization wording |
+| `services/shortlist.py` | Today's actionable shortlist (read-only, classified before ranked) |
+| `services/apply_link.py` | Verifies the employer destination behind the Apply button |
+| `services/changes.py` | Records material changes to a stored requisition |
+| `services/api_quota.py` | Persistent per-provider call quotas for Adzuna / JSearch |
 | `services/role_family.py` | Classifies postings into the seven career families |
 | `services/refresh.py` | "Is the site current?" — last / next refresh, per-source outcome, pool counts |
 | `backend/scrape_state.py` | One process-wide scrape slot, shared by UI and scheduler |
@@ -172,9 +184,11 @@ or rediscovery time.
 | GitHub New Grad (SimplifyJobs) | JSON feed | No | on |
 | GitHub Internships | JSON feed | No | **off** |
 | Company ATS (Greenhouse / Lever / Ashby) | API | No | on (every board slug is checked — `scripts/verify_ats_boards.py`) |
-| RemoteOK / The Muse / Remotive / Arbeitnow | API | No | on |
-| Adzuna | API | `ADZUNA_APP_ID` + `ADZUNA_APP_KEY` | on if keyed |
-| JSearch (RapidAPI) | API | `JSEARCH_API_KEY` | on if keyed |
+| Workday career sites | API (inside the ATS source) | No | on (`WORKDAY_BOARDS`, each tenant verified live) |
+| RemoteOK / Remotive / Arbeitnow | API | No | on |
+| The Muse | API | No | **unavailable** (public API retired 2026-12; reports Disabled) |
+| Adzuna | API | `ADZUNA_APP_ID` + `ADZUNA_APP_KEY` + quota | on if keyed and quota set |
+| JSearch (RapidAPI) | API | `JSEARCH_API_KEY` + quota | on if keyed and quota set |
 | Foorilla | Public hiring pages | No | on |
 | Freehire | Public API (keyless) | No | on |
 | LinkedIn | Web | No | **off** (slow) |
@@ -224,10 +238,40 @@ employer's.
 * Freehire's own LLM labels (seniority, visa sponsorship, experience, salary)
   are not used as evidence; the tracker's detectors read the posting text.
 
+**Workday and Oracle** postings are read from the employer's own record:
+the posting date is Workday's `startDate` / Oracle's `ExternalPostedStartDate`,
+the requisition id and closing date come from the same record, and the apply
+URL is the one the record publishes — never assembled from parts. Greenhouse's
+posting date is `first_published`; `updated_at` (an employer re-saving its
+board) never makes a job look new.
+
 Toggle any of them with `ENABLE_<SOURCE>=false` (NUWorks uses the single
 `NUWORKS_ENABLED` switch). A source that is off, or whose
 key is missing, appears on the Scraper and Insights pages as **Disabled** with
 the reason — it never reports a misleading "0 jobs".
+
+### Metered APIs (Adzuna, JSearch)
+
+Usage is stored in the database (one row per provider per UTC day) and
+survives restarts. Every request — retries and failures included — is counted
+*before* it is sent, so usage can over-count but never under-count.
+
+```env
+ADZUNA_QUOTA_TOTAL=        # required: lifetime allowance (trial)
+ADZUNA_QUOTA_DAILY=
+JSEARCH_QUOTA_DAILY=       # required: DAILY, CYCLE and RESET_DAY
+JSEARCH_QUOTA_CYCLE=
+JSEARCH_QUOTA_RESET_DAY=   # day of month the billing cycle restarts (UTC)
+*_QUOTA_USED_BEFORE=0      # calls spent before tracking began (applied once)
+*_MANUAL_RUN_CALLS=1       # per-run cap when you start a run yourself
+SCHEDULE_EXCLUDED_SOURCES= # e.g. adzuna,jsearch — manual runs only
+```
+
+With required limits unset the provider sends **nothing** and the Sources page
+says *Quota not configured*; an exhausted limit or an HTTP 429 says *Quota
+reached*. A 401/403/429 stops the run's remaining calls and names the variable
+to check. Keyword search matches words anywhere in an ad, so these results
+also have to pass the title-relevance gate.
 
 ### Scoring
 
@@ -254,12 +298,42 @@ to check is *provisional* and always shows as **REVIEW**: neither "apply" nor
 "skip" is claimed without evidence. Its numeric score still orders the list.
 The same clamp applies to postings outside the US.
 
+**Eligibility** runs inside scoring and gates the band and the Apply button
+without moving any score:
+
+| Verdict | Effect | Examples |
+|---------|--------|----------|
+| `failed` | Band becomes **SKIP**, with the failure and its evidence quoted | Citizenship / clearance / export control required; sponsorship refused "now or in the future"; explicit OPT / STEM OPT / I-983 refusal; a dated start before `EARLIEST_START_DATE` (June 2027); explicitly not full-time; dead link |
+| `needs_review` | Held at **REVIEW** | Sponsorship not stated; a bare "we do not sponsor"; no graduation window or start date; unverified link; description is only a preview |
+| `ready` | Band stands; Apply can enable | Verified link and nothing unknown that matters |
+
+Silence is never a refusal: unknown work-authorization checks carry questions
+to ask the employer, shown on the card. E-Verify and STEM OPT's Form I-983 are
+reported separately with their evidence; I-983 is never inferred from
+E-Verify.
+
+**Experience** is judged in the posting's own words: 0–1 / 0–2 years, a
+master's path with 0 years, or "recent graduates with internships considered"
+are eligible; a hard 2+ minimum with no alternative is excluded from the
+shortlist and held at REVIEW (never SKIP). Preferred years only affect ranking.
+
+**The Apply button** needs a verified *destination*, not just an HTTP 200:
+the employer's own record must show the employer, the requisition, that it is
+accepting applications and an application path. It reads *Apply on employer
+site* (an application form) or *Open employer posting* (Workday, Oracle,
+custom sites). Relay links (e.g. Freehire's click-through) are stored and
+labelled but never fetched. Opening the link never marks a job applied.
+
 `config/settings.py` holds the candidate profile (`EDUCATION`, `EXPERIENCE`,
-`PROFILE_SKILLS`, `ROLE_TIERS`, `TARGET_STATES` / `EXCLUDED_STATES`) that the
-matching engine consumes. Change weights or skills there, then re-score:
+`PROJECTS`, `PROFILE_SKILLS`, `ROLE_TIERS`, `TARGET_STATES` /
+`EXCLUDED_STATES`) that the matching engine consumes. These are your stated
+facts: skills in `NOT_CLAIMED_SKILLS` (Spark, Databricks, dbt, Airflow,
+Snowflake…) are never scored as yours until you confirm hands-on work. Change
+weights or skills there, then re-score:
 
 ```bash
 python scripts/rescore_all.py
+python scripts/apply_candidate_profile.py --apply   # push a restated profile into the DB
 ```
 
 ---
@@ -293,7 +367,8 @@ Runs inside the Flask process:
 ```
 app starts
     -> startup discovery pass (unless a run finished in the last 7 hours)
-    -> fetch every enabled source -> normalize -> dedupe -> verify -> score
+    -> fetch every enabled source (concurrently) -> normalize -> dedupe -> score
+       -> verify links of likely shortlist picks as each batch is stored
     -> refresh freshness + lifecycle for the whole table
     -> wait 7 hours
     -> repeat
@@ -323,6 +398,12 @@ SCHEDULE_MIN_INTERVAL_HOURS=1     # floor; 0 would be a busy loop
 Scheduled and manual runs share one scrape slot, so they cannot overlap; a tick
 that lands mid-scrape stands down and the fact is recorded rather than
 swallowed.
+
+Sources fetch in parallel (`ATS_FETCH_CONCURRENCY`, `WORKDAY_TENANT_CONCURRENCY`)
+while every database write stays on one thread. Greenhouse / Lever / Ashby
+finish first and their results appear on Today while Workday tenants are still
+being read; `SOURCE_FETCH_DEADLINE_SECONDS` (900) turns a hung source into
+*failed* with whatever it already stored kept.
 
 ### Is the site current?
 
@@ -451,6 +532,8 @@ python scripts/repair_dedupe_keys.py      # dry run: report stale/colliding dedu
 python scripts/repair_dedupe_keys.py --apply
 python scripts/dedupe_existing.py         # collapse duplicates already stored
 python scripts/inspect_jobs.py            # inspect what is in the database
+python scripts/verify_ats_boards.py       # check every configured ATS board slug resolves
+python scripts/apply_candidate_profile.py # dry run: compare config profile with stored; --apply writes
 ```
 
 `repair_dedupe_keys.py` recomputes `dedupe_key` after the normalization in
@@ -482,9 +565,18 @@ at a time. If it persists, another process is holding the database — close oth
 copies of the app, or raise `SQLITE_BUSY_TIMEOUT_SECONDS`.
 
 **A scrape is slow.**
-The Muse and other full-feed boards are fetched once per run and filtered
-locally. If a run still drags, lower the source count or raise
-`SOURCE_TIME_BUDGET_SECONDS`.
+Full-feed boards are fetched once per run and filtered locally, and sources
+fetch concurrently. Workday tenants are the slowest part; results from the
+other boards land on Today before they finish. Each run records
+`first_result_seconds` / `first_verified_seconds` on its `SearchRun`.
+
+**Adzuna or JSearch says "Quota not configured".**
+Set the required `*_QUOTA_*` limits in `.env` (see *Metered APIs*). Until then
+the provider deliberately sends no requests.
+
+**A job is in REVIEW even though it looks like a great fit.**
+Open the card: it lists what is still unknown (sponsorship, start date,
+graduation window, link) and the questions to ask the employer.
 
 **SSL errors on Windows.**
 `truststore` is installed on Python 3.10+ to use the OS certificate store, and
