@@ -8,7 +8,8 @@ This is the single definition.
     ACTIVE              posting is within the age policy and its apply URL
                         was fetched and read
     CLOSED              we have positive evidence the posting is gone (a
-                        checked apply URL that came back dead)
+                        checked apply URL that came back dead, or the
+                        employer's own closing date has passed)
     STALE               older than ``MAX_JOB_AGE_DAYS`` against the source
                         posting date
     NEEDS_VERIFICATION  no positive evidence either way — unchecked, blocked,
@@ -47,10 +48,34 @@ STATUS_LABELS = {
 
 STATUS_DESCRIPTIONS = {
     ACTIVE: 'Within the age policy, apply link checked and reachable',
-    CLOSED: 'The apply link was checked and came back dead',
+    CLOSED: "The apply link came back dead, or the employer's closing date passed",
     STALE: 'Older than the maximum job age policy',
     NEEDS_VERIFICATION: 'Not yet confirmed — the apply link needs a check',
 }
+
+
+def closing_passed(closing_date, now=None):
+    """The closing date as ``YYYY-MM-DD`` once it has fully passed, else None.
+
+    Unknown is not closed: a NULL deadline means the employer set none or we
+    never read one.
+    """
+    if not closing_date:
+        return None
+    from datetime import datetime, timedelta, timezone
+    if isinstance(closing_date, str):
+        try:
+            closing_date = datetime.fromisoformat(closing_date.replace('Z', '+00:00'))
+        except ValueError:
+            return None
+    if closing_date.tzinfo is None:
+        closing_date = closing_date.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if now >= closing_date + timedelta(days=1):
+        return closing_date.date().isoformat()
+    return None
 
 
 def _get(job, key, default=None):
@@ -79,6 +104,16 @@ def evaluate(job, now=None, max_age_days=None):
             'status': CLOSED,
             'label': STATUS_LABELS[CLOSED],
             'reason': 'The apply link was checked and reported dead',
+        }
+
+    # The employer's own application deadline is positive evidence too. A
+    # date-only deadline ("2026-11-04") is open through that whole day.
+    closing = closing_passed(_get(job, 'closing_date'), now=now)
+    if closing:
+        return {
+            'status': CLOSED,
+            'label': STATUS_LABELS[CLOSED],
+            'reason': f"The employer's closing date ({closing}) has passed",
         }
 
     hours = age_hours(_get(job, 'date_posted'), now=now)

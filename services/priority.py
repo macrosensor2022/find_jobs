@@ -154,6 +154,26 @@ def recommendation_for(priority_score, confident=None, us_eligible=None):
     return _band(action)
 
 
+def gate_recommendation(recommendation, eligibility):
+    """Apply the eligibility gate (services/eligibility) to a band.
+
+    A hard failure overrides every score: the band becomes ``SKIP`` and the
+    reason quotes the failure. Anything still unknown or ambiguous holds a
+    positive band at ``REVIEW``. The numeric priority score is untouched and
+    keeps ordering the list, exactly like the confidence clamp.
+    """
+    if not eligibility:
+        return recommendation
+    if eligibility.get('status') == 'failed':
+        first = (eligibility.get('failures') or [{}])[0]
+        return _band(REC_SKIP, 'Not eligible: ' + (first.get('reason') or 'hard failure'))
+    if (eligibility.get('status') == 'needs_review'
+            and recommendation['action'] in _POSITIVE_BANDS):
+        items = [i['reason'] for i in (eligibility.get('open_items') or [])[:3]]
+        return _band(REC_REVIEW, 'Check before applying: ' + '; '.join(items))
+    return recommendation
+
+
 def clamped_band(priority_score, confident=None, us_eligible=None):
     """``(action, was_clamped)`` — whether either clamp changed the band."""
     raw = recommendation_for(priority_score)['action']

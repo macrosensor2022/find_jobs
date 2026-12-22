@@ -226,6 +226,11 @@ def run_daily_search(app, trigger='scheduled', claimed=False):
 
         schedule = _load_schedule(Preference, Config)
         sources = schedule.get('sources') or list(Config.DAILY_SOURCES)
+        # Env wins over the stored schedule (#9): a metered source stays out
+        # of automatic runs until its budget is set, whatever the row says.
+        excluded = set(Config.SCHEDULE_EXCLUDED_SOURCES)
+        if excluded:
+            sources = [s for s in sources if s not in excluded]
 
         # Discovery matrix (Phase 6). The rotating plan replaces a fixed
         # `SEARCH_KEYWORDS[:12]`, which was twelve Data Engineering phrases
@@ -310,11 +315,35 @@ def run_daily_search(app, trigger='scheduled', claimed=False):
             }
             logger.info('ENRICHMENT %s', results['enrichment'])
         except Exception:
+            enrich_summary = {}
             logger.exception('Description enrichment failed')
             try:
                 db.session.rollback()
             except Exception:
                 pass
+
+        # Rescore what enrichment just changed, through the one rescoring
+        # path. Without this the employer's full text only reached the scores
+        # at the next startup or `rescore_all.py`, and a relayed preview
+        # (Freehire) stayed clamped at REVIEW after its full posting was read.
+        changed_ids = (enrich_summary or {}).get('changed_ids') or []
+        if changed_ids:
+            try:
+                from services.rescore import rescore_jobs
+
+                rescored = rescore_jobs(
+                    db.session,
+                    {'Job': Job, 'WatchlistCompany': WatchlistCompany,
+                     'Preference': Preference},
+                    Job.query.filter(Job.id.in_(changed_ids)).all(),
+                )
+                results['enrichment_rescored'] = rescored.get('scored')
+            except Exception:
+                logger.exception('Rescore after enrichment failed')
+                try:
+                    db.session.rollback()
+                except Exception:
+                    pass
 
         # Verify application URLs for top ranked jobs (never invents URLs)
         try:
@@ -328,12 +357,42 @@ def run_daily_search(app, trigger='scheduled', claimed=False):
                 for k in ('checked', 'verified', 'dead', 'blocked',
                           'redirected', 'unreachable', 'unknown')
             }
+            # The eligibility gate reads the link state, so a check that just
+            # verified (or killed) a link must reach the stored band now.
+            checked_ids = [d['job_id'] for d in verify_summary.get('details') or []
+                           if d.get('job_id')]
+            if checked_ids:
+                from services.rescore import rescore_jobs
+                rescore_jobs(
+                    db.session,
+                    {'Job': Job, 'WatchlistCompany': WatchlistCompany,
+                     'Preference': Preference},
+                    Job.query.filter(Job.id.in_(checked_ids)).all(),
+                )
         except Exception:
             logger.exception('Batch URL verification failed')
             try:
                 db.session.rollback()
             except Exception:
                 pass
+
+        # Then the stricter employer-destination check for the shortlist's
+        # cards (services/apply_link): the Apply button waits on it. Skipped
+        # under test, where the suite is hermetic.
+        if not getattr(Config, 'TESTING_MODE', False):
+            try:
+                from services import apply_link
+                from services.shortlist import build_shortlist
+                ids = apply_link.ids_to_check(Job, build_shortlist(Job))
+                if ids:
+                    results['apply_links'] = apply_link.check_jobs(
+                        Job.query.filter(Job.id.in_(ids)).all(), db.session, Job)
+            except Exception:
+                logger.exception('Apply-destination checks failed')
+                try:
+                    db.session.rollback()
+                except Exception:
+                    pass
 
         try:
             created = generate_notifications(

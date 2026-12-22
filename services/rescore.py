@@ -39,6 +39,10 @@ def job_payload(job):
         'salary_max': job.salary_max,
         'salary_predicted': job.salary_predicted,
         'description_partial': job.description_partial,
+        # Who supplied the body. A relayed preview is held at REVIEW until
+        # the employer's posting has been read (ranking.score_job).
+        'description_source': job.description_source,
+        'description_fetched_at': job.description_fetched_at,
         'application_url': job.application_url or job.job_url,
         'application_url_status': job.application_url_status,
         'verification_status': job.verification_status,
@@ -52,6 +56,15 @@ def job_payload(job):
         'source_count': job.source_count,
         'industry': job.industry,
         'under_the_radar': job.under_the_radar,
+        # USCIS E-Verify list match: a STEM OPT fact, never sponsorship.
+        'is_everify': job.is_everify,
+        # Every source that has listed it: a full-time feed listing is still
+        # evidence after a Workday rediscovery takes over `source`.
+        'source_list': job.source_list,
+        # The employer's deadline: the link check reads the lifecycle, and a
+        # passed closing date makes it CLOSED.
+        'closing_date': job.closing_date,
+        'last_verified_at': job.last_verified_at,
     }
 
 
@@ -77,6 +90,13 @@ def needs_rescore(job):
         # Rows written by the pre-V2 four-band engine carry 'APPLY'/'WATCH'.
         or job.application_recommendation not in PRIORITY_ACTIONS
         or job.role_tier is None and not job.role_blocked
+        # Rows scored before the eligibility gate have no verdict, and
+        # without one Apply stays disabled (Job.to_dict).
+        # A verdict stored before the OPT / STEM OPT checks existed.
+        or (callable(getattr(job, 'eligibility', None))
+            and 'stem_opt' not in ((job.eligibility() or {}).get('checks') or {}))
+        # Rows scored before services/posting_facts existed.
+        or (hasattr(job, 'posting_facts') and job.posting_facts is None)
     )
 
 
@@ -137,7 +157,11 @@ def rescore_job(job, watchlist=None, location_prefs=None,
         job.application_url_status = job.application_url_status or 'unverified'
 
     if result['match']['eligible']:
-        if job.is_hidden and not job.is_applied and not job.is_favorite:
+        # A row archived as a duplicate (scripts/dedupe_existing.py) stays
+        # hidden: it is eligible because its survivor is, and un-hiding it
+        # put Nokia's requisition 40412 back on the Jobs page twice.
+        if (job.is_hidden and not job.is_applied and not job.is_favorite
+                and not getattr(job, 'duplicate_of_id', None)):
             job.is_hidden = False
     else:
         job.is_hidden = True

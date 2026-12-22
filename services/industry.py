@@ -157,6 +157,14 @@ def classify_industry(title='', description='', company='', source='',
 _COMPANY_KEYWORDS = Config.INDUSTRY_COMPANY_KEYWORDS
 
 
+_OPPORTUNITY_COLUMNS = (
+    'id', 'industry', 'is_hidden', 'is_expired', 'duplicate_of_id', 'date_scraped',
+    'date_posted', 'freshness_bucket', 'company', 'role_family', 'role_tier',
+    'application_url', 'application_url_status', 'sponsorship_status',
+    'competition_signal',
+)
+
+
 def industry_opportunity(db, Job, industry, days=30, limit=100):
     """Aggregate opportunity statistics for one industry from the live pool.
 
@@ -164,19 +172,33 @@ def industry_opportunity(db, Job, industry, days=30, limit=100):
     jobs in the industry. Candidate-competition figures are only included when
     `competition_signal` is legitimately set; otherwise competition is UNKNOWN.
     """
+    jobs = opportunity_pool_query(Job, days).filter(Job.industry == industry).all()
+    return opportunity_from_jobs(industry, jobs)
+
+
+def opportunity_pool_query(Job, days=30):
+    """The live pool `industry_opportunity` aggregates, narrowed to the
+    columns it reads. Loading whole rows pulled every description into memory
+    once per industry, which made the Today briefing take ~8s on a 4k-row pool
+    and slowed every scraped insert."""
     from datetime import datetime, timedelta, timezone
     from sqlalchemy import or_
+    from sqlalchemy.orm import load_only
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    jobs = (
-        Job.query.filter(
-            Job.industry == industry,
+    return (
+        Job.query.options(load_only(*(getattr(Job, c) for c in _OPPORTUNITY_COLUMNS)))
+        .filter(
             Job.is_hidden.is_(False),
             Job.is_expired.is_(False),
             Job.duplicate_of_id.is_(None),
             or_(Job.date_scraped >= cutoff, Job.date_posted >= cutoff),
-        ).all()
+        )
     )
+
+
+def opportunity_from_jobs(industry, jobs):
+    """Opportunity statistics for one industry from its already-loaded jobs."""
     if not jobs:
         return {
             'industry': industry,

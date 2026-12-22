@@ -182,6 +182,50 @@ class TestSponsorship(unittest.TestCase):
         result = assess_sponsorship('Data Engineer', 'An active security clearance is required.')
         self.assertEqual(result['status'], 'red')
 
+
+    def test_clearance_and_citizenship_wording_variants_are_blocking(self):
+        # Sierra Nevada Corp., stored 2026-10-09: each sentence slipped past
+        # the plain patterns on one inserted word and the posting reached
+        # APPLY NOW for an F-1 candidate.
+        for text in (
+            'This position requires the ability to obtain and maintain a '
+            'Secret U.S. Security Clearance.',
+            'U.S. Citizenship status is required as this position needs an '
+            'active U.S. Security Clearance for employment.',
+            'The role needs an active U.S. Security Clearance.',
+        ):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(assess_sponsorship('Software Engineer I', text)['status'], 'red')
+
+    def test_unrestricted_right_to_work_is_stated_not_unmentioned(self):
+        text = ('Ideal candidates will have the rights to work in the US without '
+                'restrictions for the duration of the graduate programme.')
+        result = assess_sponsorship('Business New Grad', text)
+        self.assertEqual(result['status'], 'yellow')
+        self.assertIn('unrestricted', result['reason'])
+
+    def test_military_is_not_itar(self):
+        # Stored EEO text from Lowe's, MUFG, Applied Materials (2026-10-09).
+        eeo = ('We do not discriminate on the basis of race, color, protected '
+               'veteran and military status, or disability.')
+        self.assertNotEqual(assess_sponsorship('Data Analyst', eeo)['status'], 'red')
+        self.assertEqual(assess_sponsorship(
+            'Data Analyst', 'This role is subject to ITAR.')['status'], 'red')
+
+    def test_opt_friendly_needs_the_whole_word(self):
+        self.assertNotEqual(assess_sponsorship(
+            'Data Engineer', 'We are open to optimization ideas.')['status'], 'green')
+        self.assertEqual(assess_sponsorship(
+            'Data Engineer', 'We are open to OPT candidates.')['status'], 'green')
+
+    def test_clearance_mentions_that_are_not_requirements_stay_unknown(self):
+        for text in (
+            'Experience with security clearance processes for customers is a plus.',
+            'We support customers who hold an active security clearance.',
+            'without regard to race, color, citizenship status, or disability.',
+        ):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(assess_sponsorship('Software Engineer I', text)['status'], 'unknown')
     def test_green_explicit_sponsorship(self):
         result = assess_sponsorship('Data Engineer', 'Visa sponsorship is available for this role.')
         self.assertEqual(result['status'], 'green')
@@ -208,12 +252,20 @@ class TestSponsorship(unittest.TestCase):
     def test_feed_hint_trusted_with_provenance(self):
         result = assess_sponsorship('Data Engineer', '', feed_hint='no_sponsorship',
                                     source='github_newgrad')
-        self.assertEqual(result['status'], 'red')
+        # A refusal that says nothing about OPT is reviewed, not a verdict.
+        self.assertEqual(result['status'], 'yellow')
         self.assertEqual(result['evidence_source'], 'github_newgrad')
+        hard = assess_sponsorship('Data Engineer', '', feed_hint='citizenship_required',
+                                  source='github_newgrad')
+        self.assertEqual(hard['status'], 'red')
 
     def test_real_world_phrasings(self):
-        """Phrasings taken from postings actually present in the database."""
-        red = [
+        """Phrasings taken from postings actually present in the database.
+
+        None of these says how OPT is treated, so each is a refusal to put
+        to the employer (YELLOW), never GREEN and never silently UNKNOWN.
+        """
+        refusals = [
             'GM does not provide immigration-related sponsorship for this role.',
             'This position is not eligible for visa sponsorship.',
             'Sponsorship is not available for this position.',
@@ -225,15 +277,15 @@ class TestSponsorship(unittest.TestCase):
             'We will not provide immigration sponsorship for this opening.',
             'The company is not offering visa sponsorship at this time.',
         ]
-        for text in red:
+        for text in refusals:
             with self.subTest(text=text):
                 result = assess_sponsorship('Data Engineer', text)
-                self.assertEqual(result['status'], 'red', result['reason'])
-                self.assertTrue(result['evidence'], 'RED must carry evidence')
+                self.assertEqual(result['status'], 'yellow', result['reason'])
+                self.assertIn('how OPT is treated is not stated', result['reason'])
+                self.assertTrue(result['evidence'], 'a refusal must carry evidence')
 
         green = [
             'We offer visa sponsorship for eligible candidates.',
-            'We are an E-Verify employer.',
             'We will sponsor H-1B for exceptional candidates.',
         ]
         for text in green:
@@ -305,8 +357,18 @@ class TestResponsibilitiesAndEducation(unittest.TestCase):
 
 class TestLocation(unittest.TestCase):
     def test_preferred_state(self):
-        result = score_location('Boston, MA', state='MA')
+        result = score_location('Pittsburgh, PA', state='PA')
         self.assertEqual(result['score'], 100.0)
+
+    def test_saturated_hub_scores_lower_but_is_not_excluded(self):
+        # A hub metro is deprioritised below an ordinary state (2026-10-28),
+        # and still above the hard-block threshold, so it stays visible.
+        from config.settings import Config
+        result = score_location('Boston, MA', state='MA')
+        self.assertEqual(result['score'], Config.DEPRIORITIZED_METRO_SCORE)
+        self.assertGreater(result['score'], Config.LOCATION_BLOCK_MAX)
+        self.assertEqual(score_location('Worcester, MA', state='MA')['score'], 40.0)
+        self.assertTrue(result['us_eligible'])
 
     def test_excluded_state(self):
         """An explicitly excluded state scores low and says why.
@@ -330,7 +392,8 @@ class TestLocation(unittest.TestCase):
         from config.settings import Config
         self.assertEqual(Config.EXCLUDED_STATES, [])
         result = score_location('San Francisco, CA', state='CA')
-        self.assertGreater(result['score'], 30)
+        self.assertGreater(result['score'], Config.LOCATION_BLOCK_MAX)
+        self.assertGreater(score_location('Sacramento, CA', state='CA')['score'], 30)
 
     def test_remote_us(self):
         result = score_location('Remote - US', state='REMOTE')

@@ -95,6 +95,37 @@ def retry_on_failure(max_retries=3, backoff_factor=1.0):
     return decorator
 
 
+def provider_message(resp) -> str:
+    """The provider's own short error text (`message` / `display` / `error`),
+    so a failure says *why* without a second paid call. Callers redact it."""
+    try:
+        body = resp.json()
+    except Exception:
+        return ''
+    if isinstance(body, dict):
+        for key in ('message', 'display', 'error', 'exception'):
+            if isinstance(body.get(key), str):
+                return body[key][:160]
+    return ''
+
+
+# Answers a retry within the same run would only repeat: bad or unsubscribed
+# credentials, or a rate/quota refusal. A metered adapter stops at the first.
+STOP_STATUSES = (401, 403, 429)
+
+
+def api_failure_reason(status, key_names, detail='') -> str:
+    """Why a keyed API answered `status`. Names the env vars, never values."""
+    if status in (401, 403):
+        reason = (f'HTTP {status}: credentials rejected or plan not subscribed '
+                  f'— check {key_names}')
+    elif status == 429:
+        reason = 'HTTP 429: rate limit or monthly quota exhausted'
+    else:
+        reason = f'HTTP {status}'
+    return f'{reason} (provider says: {detail})' if detail else reason
+
+
 class BaseScraper(ABC):
     def __init__(self):
         self.session = requests.Session()
@@ -106,19 +137,49 @@ class BaseScraper(ABC):
             'Connection': 'keep-alive',
         })
         self.source_name = "base"
+        # Credential values this adapter sends. `redact` scrubs them from any
+        # text bound for a log or a SourceRun message: requests echoes the full
+        # URL, query string included, into its exception messages.
+        self.secrets = ()
+        # Metered adapters set this to their services.api_quota provider name;
+        # every request attempt then reserves a call first (see safe_get).
+        self.quota_provider = None
+        self.quota = None
+
+    def _before_request(self):
+        """Reserve one call for a metered API, or raise QuotaExhausted. A
+        metered adapter with no gate sends nothing: unknown usage is not
+        permission."""
+        if not self.quota_provider:
+            return
+        from services.api_quota import QuotaExhausted
+        if self.quota is None:
+            raise QuotaExhausted('Quota store unavailable; no request sent')
+        self.quota.take()
+
+    def redact(self, text) -> str:
+        text = str(text)
+        for secret in self.secrets:
+            if secret:
+                text = text.replace(secret, '***')
+        return text
 
     def safe_get(self, url: str, **kwargs):
         """GET with SSL fallback (RecursionError / cert verify failures)."""
         timeout = kwargs.pop('timeout', 30)
+        self._before_request()
         try:
             return self.session.get(url, timeout=timeout, **kwargs)
         except (RecursionError, requests.exceptions.SSLError) as e:
             logger.warning(
-                "SSL issue on GET (%s) — retrying once with verify=False", e
+                "SSL issue on GET (%s) — retrying once with verify=False",
+                self.redact(e),
             )
             import urllib3
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
             self.session.verify = False
+            # The retry is a second request, so it is a second call.
+            self._before_request()
             return self.session.get(url, timeout=timeout, verify=False, **kwargs)
     
     @abstractmethod

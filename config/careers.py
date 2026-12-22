@@ -62,12 +62,17 @@ CAREER_FAMILIES = {
             'platform software engineer', 'early career software engineer',
             'new grad software engineer', 'software engineering',
             'applications engineer', 'programmer analyst',
+            # Universities, health systems and state employers title the same
+            # job this way ("Software Applications Developer I", Texas A&M).
+            'applications developer', 'software applications developer',
+            'applications programmer',
         ],
         'query_variants': [
             'Software Engineer', 'Software Engineer I', 'Software Developer',
             'Software Development Engineer', 'Backend Engineer',
             'Application Developer', 'Associate Software Engineer',
-            'New Grad Software Engineer',
+            'New Grad Software Engineer', 'Applications Developer',
+            'Programmer Analyst',
         ],
         'signals': [
             'python', 'java', 'rest api', 'apis', 'microservices', 'git',
@@ -88,11 +93,13 @@ CAREER_FAMILIES = {
             'llm engineer', 'ai solutions engineer', 'ai engineer i',
             'early career ai engineer', 'ai software engineer',
             'ai developer', 'ai engineering', 'forward deployed ai',
+            'associate ai engineer', 'junior ai engineer',
+            'ai evaluation engineer', 'llm evaluation engineer',
         ],
         'query_variants': [
             'AI Engineer', 'Applied AI Engineer', 'AI/ML Engineer',
             'AI Software Engineer', 'Generative AI Engineer',
-            'LLM Engineer', 'AI Platform Engineer',
+            'LLM Engineer', 'AI Platform Engineer', 'Associate AI Engineer',
         ],
         'signals': [
             'llm', 'large language model', 'generative ai', 'genai', 'rag',
@@ -113,7 +120,8 @@ CAREER_FAMILIES = {
             'deep learning engineer', 'ml platform engineer',
             'machine learning', 'applied scientist', 'research engineer',
             'data scientist', 'data science', 'decision scientist',
-            'mlops engineer',
+            'mlops engineer', 'junior machine learning engineer',
+            'associate machine learning engineer',
         ],
         'query_variants': [
             'Machine Learning Engineer', 'ML Engineer',
@@ -143,12 +151,15 @@ CAREER_FAMILIES = {
             'data operations engineer', 'ssis developer',
             'azure data engineer', 'cloud data engineer',
             'data infrastructure engineer', 'backend data engineer',
+            'data quality engineer', 'data warehouse developer',
+            'etl engineer',
         ],
         'query_variants': [
             'Data Engineer', 'Data Engineer I', 'Junior Data Engineer',
             'Data Integration Engineer', 'ETL Developer',
             'Data Platform Engineer', 'Analytics Engineer',
-            'Associate Data Engineer',
+            'Associate Data Engineer', 'Data Quality Engineer',
+            'Data Warehouse Developer',
         ],
         'signals': [
             'etl', 'elt', 'data pipeline', 'data pipelines', 'data warehouse',
@@ -202,12 +213,16 @@ CAREER_FAMILIES = {
             'analytics analyst', 'data analytics', 'insights analyst',
             'operations analyst',
             'power bi developer', 'tableau developer', 'business analyst',
+            # Higher-ed and research employers: the data work is the same,
+            # the title is not one a "data analyst" search returns first.
+            'research data analyst', 'institutional research analyst',
         ],
         'query_variants': [
             'Data Analyst', 'Business Intelligence Analyst', 'BI Analyst',
             'Reporting Analyst', 'Business Systems Analyst',
             'Data Quality Analyst', 'Analytics Engineer',
-            'Business Intelligence Developer',
+            'Business Intelligence Developer', 'Research Data Analyst',
+            'Institutional Research Analyst',
         ],
         'signals': [
             'power bi', 'tableau', 'looker', 'dax', 'dashboard', 'dashboards',

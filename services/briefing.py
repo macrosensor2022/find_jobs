@@ -453,6 +453,9 @@ _SOURCE_ALIASES = {
 }
 
 
+QUOTA_HEALTH = {'not_configured': 'Quota not configured', 'reached': 'Quota reached'}
+
+
 def source_metrics(models, days=30):
     """Per-source health, covering every registered source.
 
@@ -480,6 +483,8 @@ def source_metrics(models, days=30):
                 'disabled_reason': status['reason'],
                 'signup_url': status.get('signup_url'),
                 'missing_credentials': status.get('missing') or [],
+                'quota_state': status.get('quota_state'),
+                'quota_summary': status.get('quota_summary'),
                 'jobs_discovered': 0,
                 'jobs_matched': 0,
                 'jobs_accepted': 0,
@@ -559,8 +564,16 @@ def source_metrics(models, days=30):
             Job.source.in_(stored_sources)
         ).count()
 
-        if not entry['configured']:
-            entry['health'] = 'Disabled'
+        if not entry['configured'] and entry.get('quota_state') in QUOTA_HEALTH:
+            # A quota stop is neither a switch nor a fault: the source works
+            # and is being held back on purpose.
+            entry['health'] = QUOTA_HEALTH[entry['quota_state']]
+            entry['health_state'] = 'quota'
+        elif not entry['configured']:
+            # A missing optional key is something the user can act on; a
+            # switch turned off or a retired API is not, so they read apart.
+            entry['health'] = ('Not configured' if entry.get('missing_credentials')
+                               else 'Disabled')
             entry['health_state'] = 'disabled'
         elif entry['runs'] == 0:
             entry['health'] = 'Never run'
@@ -579,7 +592,7 @@ def source_metrics(models, days=30):
             }.get(entry['health'], 'warning')
 
     # Failing first, then disabled, then by how much each source contributes.
-    order = {'failing': 0, 'warning': 1, 'disabled': 2, 'idle': 3, 'healthy': 4}
+    order = {'failing': 0, 'warning': 1, 'quota': 2, 'disabled': 3, 'idle': 4, 'healthy': 5}
     return sorted(
         by_source.values(),
         key=lambda e: (order.get(e['health_state'], 5), -e['jobs_accepted']),

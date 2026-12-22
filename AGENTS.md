@@ -112,8 +112,8 @@ These encode bugs that were fixed and must not come back.
     direction-specific reason, while the **numeric priority score is
     untouched and still orders the list**. Same rule as unknown sponsorship
     staying `unknown` and an unchecked apply URL staying
-    `NEEDS_VERIFICATION`. Consequence: on the current pool `LOW PRIORITY` and
-    `SKIP` are **empty** and 92% of jobs are `REVIEW` — correct, and the
+    `NEEDS_VERIFICATION`. (Since #39, `SKIP` is no longer empty: it is also
+    where a hard eligibility failure lands.) Consequence: 92% of jobs are `REVIEW` — correct, and the
     briefing reports `scoring_confidence.provisional` so the UI says why.
     `confident=None` (default) applies no clamp, keeping older callers intact.
     `priority.clamped_band` reports whether the clamp changed the band.
@@ -304,6 +304,345 @@ These encode bugs that were fixed and must not come back.
     `visible` excludes rows the user hid and is what `/api/stats` reports. Both
     are returned by `refresh.pool_snapshot` under those names precisely so the
     two endpoints cannot be read as disagreeing.
+38. **A relaying source discovers; the employer's record decides.** Freehire
+    (`scrapers/freehire_scraper.py`) relays postings from employer ATSs. Its
+    `created_at` (what `open_within_days` filters on) is Freehire's own
+    first sighting -> `source_first_seen_at`, never `date_posted`. Its
+    `posted_at` becomes `date_posted` (`freehire_posted`) only when it is not
+    later than `created_at`, not in the future and not `fake_freshness` — a
+    live Greenhouse row was "posted" two days after Freehire first saw it.
+    It must also be at least `CRAWL_TIME_TOLERANCE_SECONDS` (60) *before*
+    `created_at`: rows relayed from Paycom and Zoho Recruit carried
+    `posted_at == created_at` to the second — Freehire's crawl time standing
+    in for a board that gave no date.
+    `RELAYED_DATE_ORIGINS` lets such a date fill a NULL in
+    `_merge_duplicate` but never move a known date newer. Freehire's LLM
+    `enrichment` labels (seniority, visa, experience, salary) are not
+    evidence; only an explicit non-full-time `employment_type` is used, and
+    only to exclude. Enrichment treats its truncated preview as needing the
+    employer text (`description_source='freehire_preview'`, which travels
+    with the body through `_merge_duplicate`), and may read a posting by
+    the relayed `source_upstream_id` when the apply URL is an unparseable
+    career site — but **only a fetch through the apply URL itself marks it
+    verified**, so Apply still waits on the employer link (#5). Until the
+    employer posting has been read, `ranking.score_job` holds the *band* of
+    a relayed preview at `REVIEW` (#16): ~1,000 characters clears
+    `MIN_DESCRIPTION_CHARS` without having read the whole requirements list.
+    The numeric score, blend and thresholds are untouched. The scheduled run
+    rescores `enrich_jobs(...)['changed_ids']` straight away so the clamp
+    lifts in the same cycle; a preview whose upstream board cannot be read
+    (iCIMS, Oracle, ...) stays `REVIEW`, which is the point.
+
+39. **Eligibility gates the band and Apply; the scores never move.**
+    `services/eligibility.evaluate` runs inside `score_job` and returns
+    `failed` / `needs_review` / `ready`, stored as
+    `priority_breakdown['eligibility']` and read by `Job.eligibility()`.
+    `priority.gate_recommendation` turns `failed` into `SKIP` (reason quotes
+    the failure and its evidence) and holds `needs_review` at `REVIEW`.
+    `can_apply` needs a verified link **and** `ready`; a row with no verdict
+    is not `ready`. Hard failures: a citizenship / clearance / citizen-PR /
+    export-control requirement, a sponsorship refusal scoped to the future
+    ("now or in the future", "current or future", "future sponsorship"), the
+    existing experience/role hard drop, a dated start before
+    `Config.EARLIEST_START_DATE` (June 2027; graduation windows still compare
+    with `Config.EDUCATION`'s graduation), an explicitly non-full-time
+    title/field, a dead link. Everything unknown or ambiguous — sponsorship
+    not stated, a bare refusal that says nothing about OPT ("we do not
+    sponsor", "Sponsorship Available: No", "no sponsorship required" — see
+    #40), "without restrictions" / "unrestricted authorization", no
+    graduation window or start
+    date (a "new grad" label alone is not one), required years the profile
+    cannot be checked against (**preferred** years are not a barrier),
+    full-time not stated, an unverified or job-board link, a preview — is
+    `needs_review`, never `ready`. E-Verify and cap-exempt status are not
+    sponsorship evidence (E-Verify is kept as an `auth['notes']` entry).
+    Work authorization is three checks: `authorization` (sponsorship; "open
+    to OPT" is not a sponsorship promise), `opt` and `stem_opt` (E-Verify
+    **and** Form I-983, each with its state, evidence and `source` —
+    `posting` or `external_lookup`). Only an exact name match may confirm
+    E-Verify from the lookup; `Job.is_everify` does not record the match
+    kind, so it is always "possible name match — verify". I-983 is never
+    inferred from E-Verify; an explicit "we support STEM OPT" is `ok` and
+    lists what it `confirms`. Explicit refusal (STEM OPT, I-983, E-Verify
+    participation, or OPT/STEM OPT named inside a refusal sentence) fails and
+    quotes `matched_text`. Silence is `unknown` — never a refusal — and
+    carries `questions` for the employer, shown on the card; it still holds
+    the job at REVIEW. A
+    non-US worksite stays a REVIEW clamp, not a failure (#27). The scheduler
+    and `POST /api/jobs/<id>/verify` rescore after a link check because the
+    verdict reads the link state.
+
+40. **A sponsorship refusal is only a verdict when it rules OPT out.** User
+    rule, 2026-10-27. Post-completion OPT needs no employer sponsorship, so
+    "we do not sponsor" alone does not say whether an F-1 graduate can
+    start. `sponsorship._classify_text` therefore checks every
+    `AUTH_BLOCKING_PATTERNS` match for a hard block first —
+    `Config.AUTH_HARD_BLOCK_REASONS` (citizenship, clearance, citizen/PR
+    only, ITAR) or `AUTH_FUTURE_SCOPE_PATTERN` in the evidence sentence,
+    which the candidate's `needs_future_sponsorship` answers "yes" — and
+    reports those RED; any other refusal is YELLOW with "how OPT is treated
+    is not stated" and the OPT + sponsorship questions. An explicit OPT /
+    STEM OPT refusal still fails through the `opt` / `stem_opt` checks
+    (#39). Moving bare refusals to YELLOW also takes them out of the
+    `sponsorship_status != 'red'` gate in `briefing.realistic_filters`, so
+    they are visible at REVIEW rather than silently hidden.
+
+41. **The candidate profile is the user's statement, not scraped text.**
+    `Config.EDUCATION` / `EXPERIENCE` / `PROJECTS` / `PROFILE_SKILLS` hold
+    what the user stated (2026-10-27). `PROFILE_SKILLS` is what scores every
+    job (scrape and rescore pass no DB skills), so proficiency 5 is reserved
+    for the named production tools and `NOT_CLAIMED_SKILLS` (Spark, Fabric,
+    Azure AI Foundry, Databricks, dbt, Airflow, Kafka, Flink, Snowflake,
+    ERP, PHI) never enter it without the user confirming hands-on work.
+    `PROFILE_SKILL_EVIDENCE` and `ProfileSkill.evidence` say where each skill
+    is evidenced (`professional` / `project` / `stated`), and
+    `ProfileProject.status` separates `completed` from `in_progress`;
+    resume tailoring must not present a project or stated skill as
+    professional experience. Startup seeding fills empty tables only (#8);
+    `scripts/apply_candidate_profile.py --apply` is the explicit way to push
+    a restated profile into the database.
+
+42. **Greenhouse's posting date is `first_published`.** The list API returns
+    `first_published`, `updated_at`, `requisition_id` and
+    `application_deadline`; `GreenhouseScraper` used to store `updated_at` as
+    `date_posted`, so an employer re-saving its board (Twilio, Stripe) made
+    roles first seen in August read as "posted today". `updated_at` goes to
+    `source_updated_at` only. Rows stored before the fix keep their date --
+    a rediscovery never moves a known date older (#2) -- until enrichment
+    or an explicit rescore reads the employer record.
+
+43. **Workday and Oracle career sites are read from their own records.**
+    `WorkdayScraper` (inside the `ats` source, `Config.WORKDAY_BOARDS`, each
+    tenant/site verified live) searches only `WORKDAY_SEARCH_TERMS` and
+    turns a search hit into a job **only from its detail record**:
+    `startDate` (create-time, #24), `jobReqId`, `endDate` and the employer's
+    own `externalUrl` -- never a URL assembled from parts (#5). Detail reads
+    are budgeted, spent tier-1 titles first, and skipped for hits the search
+    result already rules out (named non-US worksite, a `SENIORITY_REJECT`
+    title); a posting already stored is re-emitted under its stored URL,
+    which only moves `last_seen`. Enrichment reads Oracle Recruiting Cloud
+    (`_fetch_oracle`): `ExternalPostedStartDate` is the only date it takes,
+    and its requisition fields ("Employee Class: Limited Appt", "FTE%: 15")
+    are appended to the text so a partial appointment cannot read as
+    full-time. An empty Oracle answer is GONE only when the site still
+    lists other requisitions (#25).
+
+44. **`requisition_id` and `closing_date` are the employer's, or NULL.**
+    Filled from Greenhouse, Workday and Oracle fields only. A merge fills
+    the requisition if empty and lets the closing date follow the employer
+    (an extended deadline replaces the old one). A closing date that has
+    fully passed (open through that day) makes the lifecycle `CLOSED`,
+    after a dead link and before age.
+
+45. **Work authorization and start fit have one definition each.**
+    `eligibility.work_authorization_state` (`blocked` > `verify` >
+    `supported` > `unknown`, from the `authorization` / `opt` / `stem_opt`
+    checks) and `start_fit_state` (the `timing` check) feed the card, and
+    `/api/jobs?work_auth=` / `start_fit=` evaluate the same precedence in
+    SQL over the stored verdict -- a test asserts they agree. Future-scoped
+    refusals that name no "sponsorship" or "visa" ("not eligible for
+    immigration/work authorization support now or in the future", "without
+    need now or in the future for sponsorship", "unable to consider
+    applicants who require ... at any point", "do not apply if ... you will
+    need immigration support") are hard blocks; "may affect our ability to
+    employ you" stays `verify`. Hub metros (`DEPRIORITIZED_METROS`) score
+    `DEPRIORITIZED_METRO_SCORE` (30, above `LOCATION_BLOCK_MAX`) unless the
+    role is remote or the string names a preferred state: deprioritised,
+    never hidden.
+
+46. **Discovery fetches concurrently and stores serially.** Measured
+    2026-11-25: a serial run spent 1,178s fetching, 1,070s of it in the 50
+    Workday tenants, and nothing from the employer boards was stored until
+    the last of 111 boards returned. `scrape_all` now runs each API source's
+    network phase (`fetch_source_batches`) in its own thread; every DB write
+    (filter / score / dedupe / store, `_store_batch`) stays on the calling
+    thread, one batch at a time. `AtsBoardScraper.iter_board_batches` reads
+    boards with bounded pools (`ATS_FETCH_CONCURRENCY`,
+    `WORKDAY_TENANT_CONCURRENCY`) and yields each board as it finishes; one
+    Workday tenant is still read by one worker, serially, with its pause, so
+    per-host pacing is unchanged, and the detail budget is a lock-protected
+    `DetailBudget`. Sources ranked after the employer ATSs
+    (`SOURCE_PRIORITY`) are held until `EMPLOYER_SOURCES` finish, so a relay
+    still merges into the employer's row (#38). `SOURCE_FETCH_DEADLINE_SECONDS`
+    turns a hung source into `failed` with what it stored kept. Worker threads
+    have no app context: anything a fetch needs from the DB (location prefs,
+    the Workday known-URL map) is read before the threads start. Timings are
+    persisted: `SourceRun.fetch_seconds` / `process_seconds` /
+    `first_batch_seconds`, `SearchRun.first_result_seconds`.
+
+47. **The shortlist is a read model with the user's weights.**
+    `services/shortlist.build_shortlist` (`GET /api/shortlist`, the Today
+    panel) screens with the stored eligibility verdict, orders with
+    `SHORTLIST_WEIGHTS` (duties 40 / timing 25 / authorization 20 /
+    freshness 10 / preference 5) and writes nothing; the priority blend and
+    bands (#15/#16) are untouched. Every exclusion is counted under its reason
+    (`EXCLUSION_LABELS`). Initial OPT, STEM OPT and sponsorship-after-OPT are
+    three fields with quoted evidence; a bare refusal (sponsorship.py's
+    "how OPT is treated is not stated") is a **restricted lead**, never a
+    primary pick and never an OPT refusal (#40); silence is
+    "Unknown — ask recruiter". Windows are 24h -> 72h -> 7d on `date_posted`;
+    an undated posting only enters the 7-day step, on `first_seen`, labelled
+    as such. "Apply now" needs a verified, non-relay employer link
+    (`RELAY_APPLY_URL_MARKERS`) and an assessed description. The "why"
+    sentence credits each skill to the `Config.EXPERIENCE` entry that used it
+    (#41). Post-scrape verification checks shortlist candidates first.
+
+48. **A transient link failure is not evidence.** `verify_url` retries
+    timeouts, connection errors and 5xx (`VERIFY_TRANSIENT_RETRIES`);
+    `apply_verification` never downgrades a `verified` link on an
+    unreachable result and only stamps `last_verified_at` when the page
+    actually answered, so lifecycle ages it to NEEDS_VERIFICATION honestly
+    instead of it reading as freshly verified. A same-host bounce to a board
+    root, a listing/search path or Greenhouse's `?error=true` is
+    `redirected`, not verified.
+
+49. **Identifiers before fuzzy identity.** `_job_exists` matches the
+    employer's `requisition_id` (same employer, compatible location) before
+    URLs, and `dedupe.identifiers_conflict` stops the dedupe-key and
+    company+title branches from merging two postings whose requisition ids,
+    or cohort years ("New Grad 2026" vs "2027"), differ — `normalize_title`
+    drops the year, so without the guard two cohorts collapsed into one row.
+    `same_requisition` deliberately does **not** compare titles or cohort
+    years: employer + requisition is the identity, so a requisition the
+    employer renames stays one record (#51).
+
+50. **Posting facts have one extractor, and the shortlist classifies on
+    them before it ranks.** `services/posting_facts.extract` reads the
+    cohort, degree levels, graduation window, start window, work
+    arrangement (state / commuting restrictions, Maine eligibility) and the
+    authorization sentences, each with its excerpt; stored as
+    `Job.posting_facts` by `score_job`, extracted on the fly (cached) for a
+    row scored before it existed. `eligibility.assess_timing` uses the same
+    facts, so the gate and the shortlist cannot disagree. User brief
+    2026-11-30 — four classes, decided before fit or freshness:
+    `confirmed` (graduation window includes May 2027 and the degree fits),
+    `likely` (explicit 2027 cohort, or a later 2027 cohort, details
+    missing), `early_career` (junior / associate / Engineer I or <=2 years
+    required, with `SHORTLIST_STRONG_SKILLS` core skills) and `conflict`
+    (December 2026 grads only, a start before June 2027, an OPT exclusion,
+    citizenship ... — shown with the quote, never silently dropped). June
+    compatibility is claimed only when the stated start window supports
+    it; otherwise "Start date unknown". A verified posting naming a 2027
+    cohort stays visible past the 7-day window. Generic "we do not
+    sponsor" is `future_sponsorship: not_offered` with the exact words and
+    leaves OPT / STEM OPT at their own (usually unknown) states; employer
+    history (LCA, E-Verify list) is shown, never scored.
+
+51. **A material change is recorded, never mistaken for a new find.**
+    `services/changes.detect` compares an incoming listing with the stored
+    row only on an identifier match (`STRONG_MATCHES`) from a source at
+    least as authoritative: title, location, cohort, graduation / start
+    windows, work arrangement and authorization wording. A new posting
+    date alone is not a change and never moves `first_seen` or
+    `last_material_change_at`. Neither is a location reformatting
+    (`changes.location_changed`): a "(Hybrid)" label dropped, or one
+    worksite restated as an address naming the same city — six of the
+    first live run's 13 changes were these. Another state, another city or
+    a site added still is. Changes go to `JobChange` (last
+    `JOB_CHANGE_HISTORY_LIMIT` per job), the job is rescored, any conflict
+    the change introduces is written on the row, and an applied job gets
+    an additive `posting_change` `ApplicationEvent` — its status, notes and
+    earlier events are never touched. Unacknowledged changes on applied
+    jobs are `change_alerts` on Today until dismissed
+    (`POST /api/changes/<id>/ack`); the history stays.
+
+52. **First results come from a fast lane, and coverage is reported
+    beside the speed.** `scrape_all` checks links *during* the run: each
+    stored batch's new rows that the shortlist would place are verified on
+    a small pool (`VERIFY_INRUN_BUDGET`, best class first) and written on
+    the storing thread; a link verified recently is reused. The ATS
+    fan-out reads boards ranked by past eligible yield (`_board_rank`),
+    yields `FAST_BOARDS_DONE` once Greenhouse / Lever / Ashby finish, and
+    relays held behind the employer boards are released then — Workday
+    tenants keep running under the source deadline, and an employer date
+    later replaces a relayed one (#38). `AtsBoardScraper.prepare` hands the
+    Workday known-URL map over on the main thread; inside the worker it had
+    silently been empty. Each run persists `first_result_seconds`,
+    `first_verified_seconds`, `first_shortlist_seconds` and `coverage_json`
+    (failed / timed out / disabled sources). A source that stores nothing
+    while its adapter reports a failure (every The Muse page 403, Foorilla
+    403, Freehire's format change) is `failed`, not `empty`.
+    `scripts/refresh_benchmark.py` records / replays every HTTP response
+    at the `requests` transport so two code versions are timed on the same
+    bytes. `--convert-tape` indexes a recording into SQLite so a replay
+    reads responses on demand (the pickled tape is one object and a 459 MB
+    one got a replay killed for memory), and `--judge RUN_DB` scores every
+    version's run with *this* checkout's shortlist — the in-run watcher
+    asks the code being timed, so two versions would otherwise each be
+    judged by their own rules.
+
+53. **A relay's click-through link is stored, labelled, and never
+    fetched.** Freehire's API stopped returning employer URLs (2026-11-30:
+    274 of 308 rows had only `freehire.me/api/v1/go/...`). Such a row keeps
+    that link as given (minus `?src=`), it is a relay link
+    (`RELAY_APPLY_URL_MARKERS`), `verify_url` never requests it
+    (`UNCHECKED_LINK_PATTERNS` — the redirect counts as an application on
+    their side) and Apply waits on the employer's posting, read through
+    `source_upstream_id` (#38). A row with no link at all is still rejected.
+
+54. **Experience is judged against the profile, in the posting's words.**
+    User brief, 2026-11-30. `experience.requirement_evidence` is the one
+    extractor (eligibility's `experience` check and the shortlist both read
+    it): `eligible` (0, 0-1, 0-2, a master's path with 0 years -- Medtronic's
+    "OR Master's degree with a minimum of 0 years" -- or no numeric minimum,
+    with what qualifies quoted), `exception` (a stated minimum the posting
+    relaxes: KISS's "strong recent graduates with relevant internships
+    considered"), `review` (a hard 1+ minimum, or "professional experience"
+    with no number and nothing said about internships), `excluded` (a hard 2+
+    minimum with no alternative, whatever the title -- Junior, Associate,
+    Engineer I, MTS) and `unverified` (no text, or contradictory figures).
+    Preferred years only rank. Workday's "Minimum Years of Work Experience:
+    2" field is read (The Home Depot was "no requirement"), requirement
+    sentences are never truncated at 400 characters and a hyphen between two
+    numbers is a range, not a bullet. `excluded` is screened out of the
+    shortlist as `experience_minimum` and held at REVIEW by the gate -- never
+    SKIP. "Unrestricted U.S. work authorization" is a refusal, not an unclear
+    mention (it was shadowed by the generic "work authorization" rule). It
+    stays a *soft* refusal -- a hard block would make the rescore hide the
+    row -- and scoped "for the duration of employment"
+    (`AUTH_DURATION_SCOPE_PATTERN`, Medtronic) the shortlist shows it as the
+    quoted conflict `unrestricted_authorization`, never on the main list.
+    Spelled-out ranges take their floor ("Two to three years" is 2, not 3).
+
+55. **The employer button needs a verified destination, not an HTTP 200.**
+    `services/apply_link` sets `apply_link_status` / `employer_apply_url` /
+    `apply_link_kind` only after the employer's own ATS record (or, with no
+    record, the page itself) shows the employer, the requisition (title, and
+    the requisition number when both sides publish one), that it is accepting
+    applications (listed, `canApply` / `isListed` not false, deadline not
+    passed) and an application path. `application_url_status` stays the
+    page-level check the lifecycle reads. Kinds: `application_form`
+    ("Apply on employer site": Greenhouse posting, Lever `/apply`, Ashby
+    `/application`) and `employer_posting` ("Open employer posting": Workday,
+    Oracle, custom sites). A relayed listing is resolved through its upstream
+    reference (Greenhouse / Lever / Ashby `board:id`, Workday
+    `tenant.wdN.../Site:/job/...`, Oracle `host/site:id`, SmartRecruiters
+    `Company:id`) to the URL the employer's record publishes, or to an
+    employer-sourced row with the same employer, title and location -- never
+    assembled (#5). A relay redirect that records a visit (#53) is never
+    fetched or linked. Not found reads "Employer application link unverified"
+    and keeps the source listing. A timeout keeps the last status, sets
+    `retry_pending` and is re-checked after `RETRY_AFTER`. `GET
+    /api/shortlist` renders stored results and starts a background batch
+    (`APPLY_LINK_CHECK_BUDGET`) for its cards; the page polls
+    `/api/shortlist/link-checks` and re-reads. Opening the link never marks a
+    job applied.
+56. **A metered API call is counted before it is sent, and unknown usage is
+    not permission.** `services/api_quota.QuotaGate.take()` runs inside
+    `BaseScraper.safe_get` (every attempt, the SSL retry included) and
+    reserves the call in a write transaction against `api_quota_usage` (one
+    row per provider per UTC day; day / billing-cycle / lifetime usage are
+    sums). Failed requests and crashes therefore over-count, never
+    under-count, and concurrent runs or processes serialize on SQLite's write
+    lock. Unset required limits (`Config.API_QUOTAS[...]['required']`) mean
+    *no requests* and the Sources page says `Quota not configured`; an
+    exhausted limit or a 429 pause says `Quota reached` -- both distinct from
+    Disabled and Failing. `<P>_QUOTA_USED_BEFORE` seeds known prior use once
+    and only ever raises it. A 401/403/429 stops the run's remaining calls.
+    Manual runs are capped by `<P>_MANUAL_RUN_CALLS`; a persisted cursor
+    rotates searches so a small budget covers different ones. Adzuna and
+    JSearch results must also pass `ats_scraper._title_relevant`
+    (`TITLE_GATED_SOURCES`): keyword search matches words anywhere in an ad.
 
 ## Architecture (services/)
 
@@ -312,7 +651,7 @@ These encode bugs that were fixed and must not come back.
 - `services/briefing.py` — `today_rank_score` (Today's ordering: freshness × relevance × actionability, deliberately *not* `ORDER BY final_score`), `realistic_filters` (age measured on `date_posted` against a cutoff computed now), `source_metrics` (per-source health covering every registered source, not just ones that ran).
 - `services/maintenance.py` — `refresh_freshness`, `backfill_seen_timestamps`, `live_freshness`.
 - `services/lifecycle.py` — canonical `ACTIVE`/`CLOSED`/`STALE`/`NEEDS_VERIFICATION`; `refresh_lifecycle` rebuilds the stored column.
-- `services/source_health.py` — enablement + health labels. `STATUS_EMPTY` ("ran, found nothing") is deliberately distinct from `STATUS_DISABLED` and `STATUS_FAILED`.
+- `services/source_health.py` — enablement + health labels. `STATUS_EMPTY` ("ran, found nothing") is deliberately distinct from `STATUS_DISABLED` and `STATUS_FAILED`. A registry entry's `unavailable` reason (The Muse: public API retired, 2026-12) disables a source whatever its switch says. Keyed adapters (Adzuna, JSearch) report 401/403/429 through `failure_message()` naming the env var, and set `self.secrets` so `BaseScraper.redact` scrubs key values from logs and `SourceRun` messages.
 - `services/application_sync.py` — `Application` is canonical; `Job.application_status` / `is_applied` / `applied_date` are derived. Every status write goes through `sync_job_from_application` or `sync_application_from_job`.
 - `services/verification.py` — `verify_url` returns verified / dead / blocked / redirected / unverified / unknown. Only `verified` is in `APPLYABLE_STATUSES`.
 - `services/priority.py` — `recommendation_for` returns **uppercase** actions, five of them (`APPLY NOW`/`HIGH PRIORITY`/`REVIEW`/`LOW PRIORITY`/`SKIP`); `canonical_action` resolves pre-V2 values; `bonus_for` applies the capped, fit-gated hidden/discovery nudges; `application_priority(..., explain=True)` returns the component split; `application_readiness` caps at 94; `application_effort` returns band strings (`5-10 min` … `40+ min`) or `None`.
@@ -325,14 +664,23 @@ These encode bugs that were fixed and must not come back.
 - `services/role_family.py` — `classify_family` → 7 families incl. `DATA_AUTOMATION` + `hidden_fit`; `is_data_automation` excludes QA-only (Selenium) roles.
 - `services/skill_gaps.py` — `skill_gap_matrix(job)` returns `MATCHED`/`PARTIAL`/`MISSING`. Requires description ≥ `Config.MIN_DESCRIPTION_CHARS` (200) or returns a thin-description note.
 - `services/analytics.py` — `build_analytics`, `employer_radar`, `search_health`. Use `from sqlalchemy import case` (not `func.case`).
+- `services/posting_facts.py` — `extract` (cohort / degree / graduation and start windows / work arrangement / authorization excerpts), `graduation_fit`, `start_fit`, `degree_fit`, `material_view` (#50).
+- `services/changes.py` — `detect`, `record`, `conflict_for`, `note_on_application` (#51). `JobChange` model; `GET /api/jobs/<id>/changes`, `POST /api/changes/<id>/ack`.
+- `scripts/refresh_benchmark.py` — `--record` / `--replay` a refresh against a DB copy, `--today URL` to time the Today page (#52).
+- `services/apply_link.py` — `check` / `apply_result` / `summary` / `needs_check` / `start_background` (#55): the verified employer destination behind the Apply button.
+- `services/shortlist.py` — `build_shortlist` (the actionable shortlist, see #47, classes #50), `screen` (first exclusion reason), `authorization_fields` (three OPT / STEM OPT / sponsorship fields), `shortlist_candidate_ids` (what verification checks first).
+- `services/industry.opportunity_pool_query` / `opportunity_from_jobs` — the industry radar scans the pool once with only the columns it aggregates. One full-row query per industry made `/api/briefing` take ~8s on a 4k-row pool (now ~1s); `industry_opportunity` keeps its signature for per-job callers.
 
 ## Scrapers
 
 - `Config.FULL_FEED_SOURCES` lists boards that ignore the keyword argument and return one full feed (`remoteok`, `arbeitnow`, `themuse`). The manager fetches these **once** per run and filters locally via `_filter_by_keywords`. Looping keywords re-downloaded the same payload 12× — The Muse alone took >10 minutes. **Remotive is not in this list**: it passes the keyword to the API as a server-side `search` param, so one keyword-less call returns a narrower set.
 - `scrape_source` returns `status` / `rejected_breakdown` / `duration_seconds`; `_record_source_run` persists them. One source failing never stops the run.
 - `_filter_and_score` sets `self._last_rejections` — a per-reason counter the Scraper page reads.
-- `scrapers/foorilla_scraper.py` reads foorilla.com's **public hiring pages**, not its API. The documented REST API (`/api/v1/`, see `/api/llms.txt`) returns `401 Unauthorized` without an `Api-Key`, and a key needs a paid PRO+ subscription; the CSV/JSON export at `/hiring/jobs/latest/export/` 302s to `/account/` with "Subscribe to PRO to access this feature". `robots.txt` allows `/hiring/jobs/`; it disallows `/hiring/companies/` and `/hiring/jobs/*/apply/`, and this module touches neither — `application_url` points at the public detail page, which carries the Apply button. Anonymous depth is capped at 2 pages (100 listings, ~9h of intake) by the site itself, not by us.
+- `scrapers/foorilla_scraper.py` reads foorilla.com's **public hiring pages**, not its API. The documented REST API (`/api/v1/`, see `/api/llms.txt`) returns `401 Unauthorized` without an `Api-Key`, and a key needs a paid PRO+ subscription; the CSV/JSON export at `/hiring/jobs/latest/export/` 302s to `/account/` with "Subscribe to PRO to access this feature". `robots.txt` allows `/hiring/jobs/`; it disallows `/hiring/companies/` and `/hiring/jobs/*/apply/`, and this module touches neither — `application_url` points at the public detail page, which carries the Apply button. Anonymous depth is capped at 1 page (50 listings; page 2 is "Continue browsing with PRO" since 2026-12) by the site itself, not by us. The scraper sends an honest `JobTracker/1.0` User-Agent: a Chrome UA that runs no JavaScript gets a cookie-challenge 403. Never execute or replay that challenge.
 - Foorilla behaves like a full-feed source: `search_jobs` ignores its `keyword` argument, `scrape()` does one bounded pass and then budgeted detail fetches (`FOORILLA_DETAIL_BUDGET`). Its US gate (`is_us_location`) is deliberately conservative — a bare "Remote" is not evidence of a US worksite, and an ambiguous "Lexington County" is left out rather than assumed. Its counters surface through `health_summary()` / `failure_message()` like the ATS scraper's.
+
+- `dedupe.workday_requisition_key` treats one Workday tenant + requisition as one job across career sites (`/WFMathpe` vs `/Jobsathpe`, `_1203341` vs `_1203341-1`); relays name the employer inconsistently, so the company+title key alone missed it. `AUTH_BLOCKING_PATTERNS` `itar` is word-bounded — the bare form matched "mil*itar*y" in EEO text and hid 35 rows.
+- `scrapers/freehire_scraper.py` calls Freehire's keyless `GET /api/v1/jobs/search`, one request per discovery term (capped by `FREEHIRE_MAX_QUERIES`), title-only, `countries=us`, `employment_type_exclude=...` (never `employment_type=full_time` or `visa_sponsorship=true`, which drop unclassified rows). Retries only timeouts/connection errors/429/5xx with capped backoff; every term failing raises so the run records `failed`. There is no response cache by design (#31). Rows relayed from other job boards (`AGGREGATOR_UPSTREAMS`) are skipped. Its US gate needs Freehire's `countries` **and** no `location_pref.non_us_evidence` — Freehire's facets resolve some state codes as countries.
 
 ## Backend / API
 

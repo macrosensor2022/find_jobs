@@ -51,6 +51,13 @@ DATA_WORK = (
 ) * 3
 
 
+#: The statements the eligibility gate needs before a job is application-ready.
+ELIGIBLE = ('This is a full-time position. Visa sponsorship is available. '
+            'OPT candidates are welcome. We participate in E-Verify and will '
+            'complete Form I-983 for STEM OPT. '
+            'Open to candidates graduating in May 2027. ')
+
+
 # ===========================================================================
 # Correction 1 — symmetric confidence clamp
 # ===========================================================================
@@ -155,11 +162,14 @@ class AssessedJobsReachEveryBandTests(unittest.TestCase):
                     expected)
 
     def test_a_well_described_strong_job_still_reaches_apply_now(self):
+        # The eligibility gate needs every hard check positively satisfied:
+        # sponsorship, graduation window and full-time stated in the posting.
         result = score_job({
             'title': 'Data Engineer I',
             'company': 'Insurance Mutual',
             'location': 'Cedar Rapids, IA',
-            'description': DATA_WORK,
+            'description': DATA_WORK + ELIGIBLE,
+            'last_verified_at': _now(),
             'date_posted': _now() - timedelta(hours=3),
             'job_type': 'full-time', 'source': 'greenhouse',
             'application_url': 'https://example.com/apply',

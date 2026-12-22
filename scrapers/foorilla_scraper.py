@@ -22,10 +22,10 @@ Documented limitations of anonymous access
    letter only. There is no other copy of the employer name on the page, so
    every Foorilla job is stored with the company *unknown*. It is never
    guessed from the URL slug.
-2. **Depth is capped at 2 pages (100 listings).** Page 3 returns
-   "Sign in to view more". At Foorilla's current intake that window spans
-   roughly the last nine hours, which a seven-hour refresh cycle covers with
-   overlap to spare.
+2. **Depth is capped at 1 page (50 listings).** Page 2 returns
+   "Continue browsing with PRO" (since 2026-12; page 3 before that). At
+   Foorilla's intake that is roughly the last four to five hours, so a
+   seven-hour refresh cycle can miss listings in between.
 3. **The list age is Foorilla's own discovery time**, not the employer's
    posting date. The list says "3h ago" and the detail page spells it out:
    "Found 3h ago". That value is deliberately *not* used as ``date_posted``.
@@ -54,6 +54,7 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = 'https://foorilla.com'
 LIST_PATH = '/hiring/jobs/'
+USER_AGENT = 'JobTracker/1.0 (personal job search; honours robots.txt)'
 
 #: Stored in ``Job.company`` when the source does not disclose the employer.
 #: A sentinel rather than a guess; :mod:`services.dedupe` knows not to treat
@@ -252,6 +253,11 @@ class FoorillaScraper(BaseScraper):
         )
         self.timeout = int(getattr(Config, 'FOORILLA_TIMEOUT', 30))
         self.session.headers.update({
+            # Foorilla answers a browser User-Agent that runs no JavaScript
+            # with a cookie challenge (403 since 2026-12). A client that says
+            # what it is gets the same robots.txt-allowed public pages, so we
+            # identify ourselves rather than pose as Chrome.
+            'User-Agent': USER_AGENT,
             # The list and detail views are htmx fragments. Asking for the
             # fragment directly is what the site's own front end does and
             # returns the same public HTML without the page shell.

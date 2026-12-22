@@ -47,6 +47,16 @@ class TheMuseScraper(BaseScraper):
             'Accept': 'application/json',
         })
 
+    def failure_message(self):
+        """Every page of the sweep failing is a failed source, not an empty
+        one: "ran and found nothing" would hide a block or an outage."""
+        counters = getattr(self, 'page_counters', None) or {}
+        pages, errors = counters.get('pages', 0), counters.get('errors', 0)
+        if pages and errors >= pages:
+            return (f'The Muse: all {pages} API pages failed '
+                    f'({counters.get("last_error") or "no response"})')
+        return None
+
     def _is_usa_location(self, location_str: str) -> bool:
         loc_lower = location_str.lower()
         if not loc_lower or loc_lower == 'see posting':
@@ -76,14 +86,17 @@ class TheMuseScraper(BaseScraper):
         zero results.
         """
         url = f"{self.api_url}?{urllib.parse.urlencode(params, doseq=True)}"
+        counters['pages'] = counters.get('pages', 0) + 1
         try:
             response = self.safe_get(url, timeout=30)
             if response.status_code != 200:
                 counters['errors'] = counters.get('errors', 0) + 1
+                counters['last_error'] = f'HTTP {response.status_code}'
                 return
             data = response.json()
         except Exception as exc:
             counters['errors'] = counters.get('errors', 0) + 1
+            counters['last_error'] = str(exc)[:120]
             logger.warning('The Muse page failed (%s): %s', params.get('category'), exc)
             return
         for job_data in data.get('results', []):
@@ -153,6 +166,7 @@ class TheMuseScraper(BaseScraper):
                 len(jobs), f" matching '{keyword}'" if keyword else '',
                 counters['non_us'], counters['old'], counters['errors'],
             )
+            self.page_counters = dict(counters)
 
         except Exception as e:
             # Whatever was already collected above is still returned.

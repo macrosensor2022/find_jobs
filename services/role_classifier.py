@@ -109,8 +109,17 @@ def classify_role(title, description=''):
 
     title_l = title.lower()
 
+    # A target title that contains an off-target term outranks it: "Data
+    # Quality Engineer" is a configured Data Engineering title, but the
+    # off-target "quality engineer" (manufacturing QE) matched inside it and
+    # the ATS source discarded every such posting.
+    target_titles = [t for phrases in Config.ROLE_TIERS.values() for t in phrases]
     for avoid_term in Config.ROLE_AVOID:
-        if word_present(avoid_term.strip(), title_l):
+        avoid_term = avoid_term.strip()
+        if any(avoid_term in t and t != avoid_term and word_present(t, title_l)
+               for t in target_titles):
+            continue
+        if word_present(avoid_term, title_l):
             result.update({
                 'avoid': True,
                 'score': 5.0,

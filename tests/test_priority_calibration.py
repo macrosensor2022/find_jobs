@@ -478,8 +478,12 @@ class SeparationSurvivesCalibrationTests(unittest.TestCase):
 
     def test_reachability_does_not_move_candidate_match(self):
         base = score_job(job())
+        # Another non-preferred, non-hub state. A hub metro (Boston) is no
+        # longer a pure reachability case: deprioritising the eight hubs is
+        # the user's stated location preference (2026-10-28), so it moves
+        # the location dimension of fit by design.
         for overrides in ({'source': 'linkedin'}, {'source_count': 9},
-                          {'location': 'Boston, MA'}):
+                          {'location': 'Hartford, CT'}):
             with self.subTest(overrides=overrides):
                 self.assertEqual(
                     base['candidate_match_score'],

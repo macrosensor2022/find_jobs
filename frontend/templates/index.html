@@ -119,6 +119,13 @@
                     <div class="refresh-loading"><i class="fas fa-spinner fa-spin"></i> Checking refresh status…</div>
                 </div>
 
+                <!-- Actionable shortlist (services/shortlist): up to ten screened
+                     matches, read from what is stored so it appears at once with
+                     its timestamp, and re-read while a refresh is storing more. -->
+                <section class="shortlist-panel" id="shortlistPanel" aria-live="polite">
+                    <div class="refresh-loading"><i class="fas fa-spinner fa-spin"></i> Loading your shortlist…</div>
+                </section>
+
                 <div class="briefing-header">
                     <div>
                         <h2 class="briefing-greeting" id="briefingGreeting">Good morning</h2>
@@ -348,6 +355,7 @@
                         <select id="sourceFilter" class="filter-select">
                             <option value="">All Sources</option>
                             <option value="foorilla">Foorilla</option>
+                            <option value="freehire">Freehire</option>
                             <option value="github_newgrad">GitHub New Grad</option>
                             <option value="github_intern">GitHub Intern</option>
                             <option value="linkedin">LinkedIn</option>
@@ -435,6 +443,34 @@
                             <option value="remote">Remote</option>
                             <option value="hybrid">Hybrid</option>
                             <option value="onsite">Onsite</option>
+                        </select>
+                        <select id="marketFilter" class="filter-select" title="Your preferred states come from Location preferences">
+                            <option value="">All markets</option>
+                            <option value="priority_or_remote">Priority states + remote</option>
+                            <option value="priority">Priority states only</option>
+                            <option value="remote">Remote only</option>
+                        </select>
+                        <select id="firstSeenFilter" class="filter-select" title="When JobTracker first found it, not the employer's posting date">
+                            <option value="">First seen: any time</option>
+                            <option value="24">First seen: last 24h</option>
+                            <option value="72">First seen: last 3 days</option>
+                            <option value="168">First seen: last 7 days</option>
+                            <option value="336">First seen: last 14 days</option>
+                        </select>
+                        <select id="workAuthFilter" class="filter-select" title="Read from the posting's own wording; silence is never treated as an answer">
+                            <option value="">Work authorization: any</option>
+                            <option value="supported,verify,unknown">Not ruled out</option>
+                            <option value="verify">Unclear — verify</option>
+                            <option value="unknown">Not stated</option>
+                            <option value="supported">Sponsorship / OPT stated</option>
+                            <option value="blocked">Ruled out</option>
+                        </select>
+                        <select id="startFitFilter" class="filter-select" title="Start date or graduation window against a June 2027 start">
+                            <option value="">Start date: any</option>
+                            <option value="fits">Start date fits</option>
+                            <option value="fits,unknown">Fits or not stated</option>
+                            <option value="unknown">Not stated</option>
+                            <option value="conflict">Conflicts</option>
                         </select>
                         <select id="priorityFilter" class="filter-select">
                             <option value="">All priorities</option>
@@ -557,6 +593,10 @@
                                         <label class="checkbox-label">
                                             <input type="checkbox" name="source" value="foorilla" checked>
                                             <span>Foorilla (newest-first public feed)</span>
+                                        </label>
+                                        <label class="checkbox-label">
+                                            <input type="checkbox" name="source" value="freehire" checked>
+                                            <span>Freehire (open job index, discovery only)</span>
                                         </label>
                                         <label class="checkbox-label">
                                             <input type="checkbox" name="source" value="github_newgrad" checked>

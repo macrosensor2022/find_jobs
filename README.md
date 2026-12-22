@@ -176,6 +176,7 @@ or rediscovery time.
 | Adzuna | API | `ADZUNA_APP_ID` + `ADZUNA_APP_KEY` | on if keyed |
 | JSearch (RapidAPI) | API | `JSEARCH_API_KEY` | on if keyed |
 | Foorilla | Public hiring pages | No | on |
+| Freehire | Public API (keyless) | No | on |
 | LinkedIn | Web | No | **off** (slow) |
 | NUWorks (Northeastern) | Web + Duo 2FA | credentials | **off** |
 
@@ -189,13 +190,39 @@ limitations are unavoidable and are handled honestly rather than papered over:
   from the URL slug. They are excluded from "Companies actively hiring" for the
   same reason, and deduplication falls back to the posting URL so two different
   employers hiring the same title never collapse into one row.
-* Anonymous depth stops at 100 listings (page 3 is "Sign in to view more"),
-  which is roughly the last nine hours of intake — comfortably covered by a
-  7-hour refresh.
+* Anonymous depth stops at 50 listings (page 2 is "Continue browsing with
+  PRO" since 2026-12), roughly the last four to five hours of intake, so a
+  7-hour refresh can miss some listings in between.
+* Foorilla challenges a browser User-Agent that runs no JavaScript (HTTP
+  403), so the scraper identifies itself as `JobTracker/1.0` instead.
 
 Its list shows "3h ago", which is *Foorilla's* discovery time, not the
 employer's posting date. Only the detail page's `Published:` date becomes
 `date_posted`, tagged `foorilla_published`.
+
+**Freehire** (`freehire.me/api/v1/jobs/search`, MIT-licensed, keyless) is a
+*discovery* source. It is queried once per discovery term (the seven-family
+rotation, so seven requests per scheduled run), for US titles, excluding only
+postings it explicitly classifies as internship / part-time / contract /
+fellowship — unclassified types and unknown sponsorship are kept. Each row
+keeps Freehire's record id (`external_id`), the upstream board and its id, and
+the employer's own URL with Freehire's `utm_source` removed. Rows Freehire
+relayed from other job boards are skipped, because their link is not the
+employer's.
+
+* Search returns a description *preview*, so description enrichment reads the
+  full posting from the employer ATS — through the apply URL, or, for an
+  employer career site fronting Greenhouse / Lever / Ashby, through the
+  upstream board id. Only a fetch through the apply URL itself marks that URL
+  verified; Apply otherwise waits for the link check.
+* `created_at` is when Freehire first recorded the listing. It is stored as
+  `source_first_seen_at` and never feeds freshness. `posted_at` becomes
+  `date_posted` (`freehire_posted`) only when it is no later than Freehire's
+  first sighting and not flagged as fake freshness; Freehire's docs warn some
+  boards restate it on every crawl. A relayed date can fill an unknown one but
+  never moves a known date newer.
+* Freehire's own LLM labels (seniority, visa sponsorship, experience, salary)
+  are not used as evidence; the tracker's detectors read the posting text.
 
 Toggle any of them with `ENABLE_<SOURCE>=false` (NUWorks uses the single
 `NUWORKS_ENABLED` switch). A source that is off, or whose
@@ -310,6 +337,41 @@ The same figures are on the Today page in the refresh banner. "New" is keyed on
 `first_seen`, which never moves when a job is rediscovered — a job cannot
 become new again by being found a second time, or by having its score change.
 
+### The shortlist on Today
+
+`GET /api/shortlist` classifies every candidate before it ranks anything:
+
+| Class | Means |
+|-------|-------|
+| Confirmed cohort match | The stated graduation window includes May 2027 and the degree criteria fit. "June 2027 start supported" only when the stated start window says so; otherwise "Start date unknown". Stays listed after the 7-day window. |
+| Likely cohort match | Explicitly a 2027 (or later-2027) cohort, with degree, window or start missing. |
+| Early-career lead | Junior / associate / Engineer I or ≤2 years required, with ≥3 of your core skills. Timing unknown. |
+| Timing or eligibility conflict | December 2026 grads only, a start before June 2027, an OPT exclusion, citizenship… quoted, never hidden. |
+
+Each card shows why it matched, the cohort / graduation / start wording, the
+remote or commuting restriction (Maine eligibility "unknown" unless stated),
+initial OPT / STEM OPT / sponsorship-after-OPT separately with the posting's
+words, the link state and the employer apply link.
+
+A refresh checks links **while it runs**: a newly stored job the shortlist
+would place is verified within seconds, and Today re-reads as matches land.
+The panel shows when the list was refreshed, how long it took, when the first
+verified match arrived and whether any source failed or timed out.
+
+Changes to a stored requisition (title, cohort, start window, location,
+authorization wording) are kept as history (`GET /api/jobs/<id>/changes`). A
+change to a job you applied to raises an alert on Today until dismissed
+(`POST /api/changes/<id>/ack`); your application status, notes and history are
+never modified.
+
+Timing a refresh on the same bytes twice (never against `instance/jobs.db`):
+
+```bash
+python scripts/refresh_benchmark.py --db COPY.db --record tape.pkl   # live, saves responses
+python scripts/refresh_benchmark.py --db COPY2.db --replay tape.pkl  # same responses, same latency
+python scripts/refresh_benchmark.py --today http://127.0.0.1:8080    # Today page load
+```
+
 ---
 
 ## Founder Contacts
@@ -383,7 +445,7 @@ python tests/platform_check.py       # in another; exits non-zero on failure
 
 ```bash
 python scripts/rescore_all.py             # re-score everything with the current engine
-python scripts/rescore_all.py --missing   # only rows missing newer score fields
+python scripts/rescore_all.py --missing   # only rows missing newer score fields (incl. posting facts)
 python scripts/rescore_all.py --limit 50  # try a small batch first
 python scripts/repair_dedupe_keys.py      # dry run: report stale/colliding dedupe keys
 python scripts/repair_dedupe_keys.py --apply

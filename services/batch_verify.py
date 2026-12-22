@@ -37,6 +37,19 @@ def select_jobs_to_verify(Job, limit: int = None, include_stale: bool = True) ->
 
     candidates.sort(key=lambda j: -today_rank_score(j))
 
+    # Jobs likely to make the actionable shortlist are checked first: the
+    # shortlist only offers "Apply now" on a verified employer link.
+    try:
+        from services.shortlist import shortlist_candidate_ids
+        first = shortlist_candidate_ids(Job, limit=limit)
+    except Exception:
+        logger.exception('Could not rank shortlist candidates for verification')
+        first = []
+    if first:
+        lead = {job.id: job for job in Job.query.filter(Job.id.in_(first)).all()}
+        candidates = ([lead[i] for i in first if i in lead]
+                      + [job for job in candidates if job.id not in lead])
+
     selected = []
     for job in candidates:
         status = (job.application_url_status or 'unknown').lower()
@@ -54,6 +67,22 @@ def select_jobs_to_verify(Job, limit: int = None, include_stale: bool = True) ->
     return selected
 
 
+def _verified_concurrently(jobs):
+    """``(job, verify_url result | None)`` in input order.
+
+    Only the network check runs in worker threads; the caller writes each
+    result onto its own model, so the DB session never crosses threads.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [job.application_url or job.job_url for job in jobs]
+    workers = max(1, min(int(getattr(Config, 'VERIFY_CONCURRENCY', 6)), len(jobs) or 1))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='verify') as pool:
+        futures = [pool.submit(verify_url, url) if url else None for url in urls]
+        for job, future in zip(jobs, futures):
+            yield job, (future.result() if future is not None else None)
+
+
 def verify_jobs(jobs: Iterable, session=None, commit_every: int = 5) -> dict:
     """Verify a list of Job models. Returns a summary dict."""
     summary = {
@@ -67,12 +96,11 @@ def verify_jobs(jobs: Iterable, session=None, commit_every: int = 5) -> dict:
         'details': [],
     }
     pending = 0
-    for job in jobs:
-        url = job.application_url or job.job_url
-        if not url:
+    jobs = list(jobs)
+    for job, result in _verified_concurrently(jobs):
+        if result is None:
             summary['unknown'] += 1
             continue
-        result = verify_url(url)
         apply_verification(job, result)
         summary['checked'] += 1
         status = result.get('url_status') or 'unknown'

@@ -12,7 +12,7 @@ from backend.models import (
     MetroOpportunity, MetroSocLca, UnparsedLocation,
     ProfileSkill, ProfileExperience, ProfileEducation, ProfileProject,
     Preference, WatchlistCompany, Application, ApplicationEvent,
-    ApplicationPrep, Notification, SearchRun, SourceRun, Contact,
+    ApplicationPrep, Notification, SearchRun, SourceRun, Contact, JobChange,
 )
 from config.settings import Config
 import json
@@ -239,7 +239,23 @@ def _migrate_add_columns(engine):
             'application_url_checked_at': 'DATETIME',
             'date_posted_origin':         'VARCHAR(20)',
             'source_updated_at':          'DATETIME',
+            'source_first_seen_at':       'DATETIME',
+            'source_upstream':            'VARCHAR(40)',
+            'source_upstream_id':         'VARCHAR(255)',
+            'requisition_id':             'VARCHAR(64)',
+            'closing_date':               'DATETIME',
             'last_verified_at':           'DATETIME',
+            # What the employer's posting states (services/posting_facts) and
+            # when one of the tracked facts last changed (services/changes).
+            'posting_facts':              'TEXT',
+            'last_material_change_at':    'DATETIME',
+            # The checked apply destination (services/apply_link).
+            'employer_apply_url':         'VARCHAR(500)',
+            'apply_link_kind':            'VARCHAR(24)',
+            'apply_link_status':          'VARCHAR(20)',
+            'apply_link_checked_at':      'DATETIME',
+            'apply_link_verified_at':     'DATETIME',
+            'apply_link_detail':          'TEXT',
             'verification_status':        "VARCHAR(20) DEFAULT 'unverified'",
             'is_expired':                 'BOOLEAN DEFAULT 0',
             # Dedup
@@ -319,6 +335,13 @@ def _migrate_add_columns(engine):
             'opt_start_date':    'DATE',
             'stem_eligible':     'BOOLEAN DEFAULT 1',
             'unemployment_days': 'INTEGER DEFAULT 0',
+            'current_location':  'VARCHAR(255)',
+        }),
+        (ProfileSkill.__tablename__, {
+            'evidence': 'VARCHAR(20)',
+        }),
+        (ProfileProject.__tablename__, {
+            'status': "VARCHAR(20) DEFAULT 'completed'",
         }),
         # Source-health reporting: accepted vs new vs rejected, plus why a
         # source produced nothing.
@@ -328,6 +351,11 @@ def _migrate_add_columns(engine):
             'rejected_breakdown': 'TEXT',
             'duration_seconds':   'FLOAT',
             'message':            'TEXT',
+            # Where a source's time went: network wait vs our own
+            # filter/score/store, and when its first batch was stored.
+            'fetch_seconds':       'FLOAT',
+            'process_seconds':     'FLOAT',
+            'first_batch_seconds': 'FLOAT',
         }),
         (SearchRun.__tablename__, {
             'jobs_matched':      'INTEGER DEFAULT 0',
@@ -335,6 +363,14 @@ def _migrate_add_columns(engine):
             'jobs_stale':        'INTEGER DEFAULT 0',
             'sources_disabled':  'INTEGER DEFAULT 0',
             'sources_failed':    'INTEGER DEFAULT 0',
+            # Time from run start to the first stored result (time-to-first-
+            # result), distinct from the whole run's duration.
+            'first_result_seconds': 'FLOAT',
+            # Time to the first new job with a verified employer link, and to
+            # the first such job the shortlist puts in a primary section.
+            'first_verified_seconds':  'FLOAT',
+            'first_shortlist_seconds': 'FLOAT',
+            'coverage_json':           'TEXT',
         }),
     ]
 
@@ -372,6 +408,9 @@ def _migrate_add_columns(engine):
         ('idx_job_recommendation', Job.__tablename__, 'application_recommendation'),
         ('idx_job_golden', Job.__tablename__, 'golden_opportunity_score'),
         ('idx_job_industry', Job.__tablename__, 'industry'),
+        # Dedupe looks a scraped posting up by its employer requisition id
+        # first, once per scraped row.
+        ('idx_job_requisition', Job.__tablename__, 'requisition_id'),
         ('idx_job_today', Job.__tablename__,
          'is_hidden, is_applied, role_tier, date_posted'),
     ]
@@ -413,17 +452,19 @@ def _seed_profile_data():
     """Seed profile skills, education, experience, watchlist and preferences once.
 
     Only inserts what is missing. User edits are never overwritten. Experience
-    is taken from Config.EXPERIENCE (already documented in PROFILE_SUMMARY);
-    no employers, dates, or projects are invented.
+    and projects are taken from Config.EXPERIENCE / Config.PROJECTS (the
+    user's own statements); no employers, dates, or projects are invented.
     """
     from datetime import date as _date
 
     seeded = []
 
     if ProfileSkill.query.count() == 0:
+        evidence = getattr(Config, 'PROFILE_SKILL_EVIDENCE', {})
         for name, category, proficiency in Config.PROFILE_SKILLS:
             db.session.add(ProfileSkill(
                 name=name, category=category, proficiency=proficiency,
+                evidence=evidence.get(name, 'stated'),
             ))
         seeded.append(f'{len(Config.PROFILE_SKILLS)} skills')
 
@@ -455,11 +496,21 @@ def _seed_profile_data():
                 location=entry.get('location'),
                 start_date=start,
                 end_date=end,
+                is_current=entry.get('is_current', False),
                 employment_type=entry.get('employment_type'),
                 description=entry.get('description'),
                 skills_used=json.dumps(entry.get('skills_used') or []),
             ))
         seeded.append(f'{len(Config.EXPERIENCE)} experience records')
+
+    if ProfileProject.query.count() == 0:
+        for entry in getattr(Config, 'PROJECTS', []):
+            db.session.add(ProfileProject(
+                name=entry['name'], description=entry.get('description'),
+                tech_stack=json.dumps(entry.get('tech_stack') or []),
+                url=entry.get('url'), status=entry.get('status', 'completed'),
+            ))
+        seeded.append(f"{len(getattr(Config, 'PROJECTS', []))} projects")
 
     if WatchlistCompany.query.count() == 0:
         from services.dedupe import normalize_company
@@ -639,6 +690,7 @@ with app.app_context():
             target_role=Config.DEFAULT_TARGET_ROLE,
             grad_date=Config.grad_date(),
             stem_eligible=True,
+            current_location=getattr(Config, 'CANDIDATE_LOCATION', None),
         )
         db.session.add(profile)
         db.session.commit()
@@ -654,6 +706,9 @@ with app.app_context():
         profile.target_role = profile.target_role or Config.DEFAULT_TARGET_ROLE
         if not profile.grad_date:
             profile.grad_date = Config.grad_date()
+        profile.current_location = (
+            profile.current_location or getattr(Config, 'CANDIDATE_LOCATION', None)
+        )
         if profile.stem_eligible is None:
             profile.stem_eligible = True
         db.session.commit()
@@ -896,6 +951,74 @@ def get_jobs():
         values = expand_family_values(wanted)
         if values:
             query = query.filter(Job.role_family.in_(values))
+
+    # First seen: when *we* first recorded the posting (AGENTS.md #4), not
+    # the employer's posting date. `first_seen_hours=72` = new in 3 days.
+    first_seen_hours = request.args.get('first_seen_hours', type=int)
+    if first_seen_hours and first_seen_hours > 0:
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=first_seen_hours)
+        query = query.filter(Job.first_seen >= cutoff)
+
+    # Work authorization, as `eligibility.work_authorization_state` defines
+    # it, evaluated in SQL over the stored verdict. Silence is its own state
+    # and is never folded into either answer.
+    work_auth = request.args.get('work_auth')
+    if work_auth:
+        from services import eligibility as elig
+
+        def check(name):
+            return db.func.json_extract(
+                Job.priority_breakdown, f'$.eligibility.checks.{name}.status')
+        blocked = db.or_(*[check(n) == elig.FAIL for n in elig.WORK_AUTH_CHECKS])
+        verify = db.and_(db.not_(db.func.coalesce(blocked, False)),
+                         db.or_(*[check(n) == elig.REVIEW for n in elig.WORK_AUTH_CHECKS]))
+        supported = db.and_(db.not_(db.func.coalesce(blocked, False)),
+                            db.not_(db.func.coalesce(
+                                db.or_(*[check(n) == elig.REVIEW for n in elig.WORK_AUTH_CHECKS]),
+                                False)),
+                            db.or_(check('authorization') == elig.OK, check('opt') == elig.OK))
+        states = {
+            elig.AUTH_BLOCKED: blocked,
+            elig.AUTH_VERIFY: verify,
+            elig.AUTH_SUPPORTED: supported,
+            elig.AUTH_NOT_STATED: db.and_(
+                check('authorization').isnot(None),
+                db.not_(db.or_(db.func.coalesce(blocked, False),
+                               db.func.coalesce(verify, False),
+                               db.func.coalesce(supported, False)))),
+        }
+        conditions = [states[s] for s in work_auth.split(',') if s.strip() in states]
+        if conditions:
+            query = query.filter(db.or_(*conditions))
+
+    # Market: the user's preferred states (as stored, else the config
+    # default), remote, or either. Read from the parsed worksite state and the
+    # classified remote type -- `in_target_states` is written at scrape time
+    # and does not follow a changed preference.
+    market = request.args.get('market')
+    if market in ('priority', 'remote', 'priority_or_remote'):
+        from services.location_pref import get_preferences
+        row = Preference.query.filter_by(key='location_preferences').first()
+        prefs = get_preferences(row.parsed if row and isinstance(row.parsed, dict) else None)
+        preferred = [str(s).upper() for s in prefs['preferred_states']]
+        in_priority = Job.worksite_state.in_(preferred)
+        is_remote = db.or_(Job.remote_type == 'remote', Job.worksite_state == 'REMOTE')
+        query = query.filter({'priority': in_priority, 'remote': is_remote,
+                              'priority_or_remote': db.or_(in_priority, is_remote)}[market])
+
+    # Start-date fit against EARLIEST_START_DATE / graduation (timing check).
+    start_fit = request.args.get('start_fit')
+    if start_fit:
+        from services import eligibility as elig
+        timing = db.func.json_extract(Job.priority_breakdown, '$.eligibility.checks.timing.status')
+        states = {
+            elig.START_FITS: timing == elig.OK,
+            elig.START_CONFLICT: timing == elig.FAIL,
+            elig.START_UNKNOWN: db.and_(timing.isnot(None), timing.notin_([elig.OK, elig.FAIL])),
+        }
+        conditions = [states[s] for s in start_fit.split(',') if s.strip() in states]
+        if conditions:
+            query = query.filter(db.or_(*conditions))
 
     industry = request.args.get('industry')
     if industry:
@@ -1200,6 +1323,86 @@ def update_job(job_id):
 # Daily briefing — "what should I apply to today?"
 # =============================================================================
 
+@app.route('/api/shortlist', methods=['GET'])
+def get_shortlist():
+    """Up to ten screened, actionable matches (services/shortlist).
+
+    Read from what is stored, so it answers immediately with the time of the
+    last completed refresh; a refresh in flight is reported alongside so the
+    page can say it is still being updated rather than wait on it.
+    """
+    from backend import scrape_state
+    from services.refresh import last_successful_run
+    from services.shortlist import build_shortlist
+
+    last = last_successful_run(SearchRun)
+    payload = build_shortlist(
+        Job,
+        size=max(1, min(request.args.get('limit', Config.SHORTLIST_SIZE, type=int), 25)),
+        last_refresh=last.completed_at if last is not None else None,
+    )
+    state = scrape_state.snapshot() or {}
+    # The run's counters live under ``progress``; message / started_at are
+    # also kept at the top level of the snapshot.
+    progress = {**{k: state.get(k) for k in ('message', 'started_at')},
+                **(state.get('progress') or {})}
+    payload['refresh_in_progress'] = bool(scrape_state.is_running())
+    payload['refresh_progress'] = {
+        k: progress.get(k) for k in ('current_source', 'sources_done', 'sources_total',
+                                  'message', 'total_new_jobs', 'links_verified_in_run',
+                                  'shortlist_matches_in_run', 'first_shortlist_seconds',
+                                  'failed_sources', 'started_at')
+    } if payload['refresh_in_progress'] else None
+    # What the last completed refresh covered, so a list read from it says
+    # when it is from and whether a source failed or timed out.
+    payload['last_refresh'] = None
+    if last is not None:
+        data = last.to_dict()
+        payload['last_refresh'] = {
+            k: data.get(k) for k in ('completed_at', 'duration_seconds', 'first_result_seconds',
+                                     'first_verified_seconds', 'first_shortlist_seconds',
+                                     'coverage', 'sources_failed', 'jobs_accepted')
+        }
+    # The page renders from what is stored; the employer destinations its
+    # cards need are checked off the request thread (services/apply_link) and
+    # the page re-reads the shortlist when the batch finishes.
+    from services import apply_link
+    try:
+        ids = apply_link.ids_to_check(Job, payload)
+        payload['link_checks'] = dict(apply_link.start_background(app, ids), queued=len(ids))
+    except Exception:
+        logger.exception('Could not queue apply-link checks')
+        payload['link_checks'] = apply_link.background_status()
+    return jsonify(payload)
+
+
+@app.route('/api/shortlist/link-checks', methods=['GET'])
+def shortlist_link_checks():
+    """Progress of the background apply-destination checks."""
+    from services import apply_link
+    return jsonify(apply_link.background_status())
+
+
+@app.route('/api/changes/<int:change_id>/ack', methods=['POST'])
+def acknowledge_change(change_id):
+    """Dismiss a change alert. The change stays in the job's history."""
+    change = db.session.get(JobChange, change_id)
+    if change is None:
+        return jsonify({'error': 'Change not found'}), 404
+    if change.acknowledged_at is None:
+        change.acknowledged_at = datetime.now(timezone.utc)
+        db.session.commit()
+    return jsonify(change.to_dict())
+
+
+@app.route('/api/jobs/<int:job_id>/changes', methods=['GET'])
+def job_changes(job_id):
+    """The material-change history of one job, newest first."""
+    rows = (JobChange.query.filter_by(job_id=job_id)
+            .order_by(JobChange.detected_at.desc()).all())
+    return jsonify({'job_id': job_id, 'changes': [r.to_dict() for r in rows]})
+
+
 @app.route('/api/briefing', methods=['GET'])
 def get_briefing():
     from services.briefing import build_briefing
@@ -1351,12 +1554,27 @@ def get_search_runs():
 def verify_job(job_id):
     from services.verification import apply_verification, verify_url
 
+    from services import apply_link
+
     job = db.get_or_404(Job, job_id, description=f"Job with id {job_id} not found")
     url = job.application_url or job.job_url
     result = verify_url(url)
     apply_verification(job, result)
+    # Then the stricter destination check behind the employer button: the
+    # employer's record must match this employer and requisition and be
+    # accepting applications (a relayed listing is resolved to the employer).
+    listings = (apply_link.find_employer_listings(Job, job)
+                if apply_link.is_job_board(url) and not job.employer_apply_url else None)
+    destination = apply_link.check(apply_link.snapshot(job, listings))
+    apply_link.apply_result(job, destination)
+    # The eligibility gate reads the link state; rescore so the band and
+    # Apply reflect the check that just happened.
+    from services.rescore import load_location_prefs, load_watchlist, rescore_job
+    rescore_job(job, watchlist=load_watchlist(WatchlistCompany),
+                location_prefs=load_location_prefs(Preference))
     db.session.commit()
-    return jsonify({'job': job.to_dict(), 'verification': result})
+    return jsonify({'job': job.to_dict(), 'verification': result,
+                    'destination': {k: v for k, v in destination.items() if k != 'record'}})
 
 
 @app.route('/api/jobs/verify-top', methods=['POST'])
@@ -2168,6 +2386,8 @@ def update_profile():
         profile.resume_path = data['resume_path']
     if 'target_role' in data:
         profile.target_role = data['target_role']
+    if 'current_location' in data:
+        profile.current_location = data['current_location']
 
     # OPT timeline fields
     from datetime import date as date_type

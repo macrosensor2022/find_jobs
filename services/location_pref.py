@@ -125,6 +125,17 @@ def us_signal(location):
                 or _US_TOKEN_RE.search(text))
 
 
+def spelled_us_signal(location):
+    """True when the text spells out a US state or the country itself.
+
+    Stricter than :func:`us_signal`: a bare two-letter code does not count.
+    Used where another signal already names a second country, so ", NH" in
+    "Amsterdam, NH, nl" cannot outvote it.
+    """
+    text = location or ''
+    return bool(_US_NAME_RE.search(text) or _US_TOKEN_RE.search(text))
+
+
 def non_us_evidence(location, state=None):
     """The token proving this worksite is outside the US, or ``None``.
 
@@ -167,6 +178,19 @@ def detect_remote_type(location, description=''):
     if _ONSITE_RE.search(text):
         return 'onsite'
     return 'unknown'
+
+
+def hub_metro(location):
+    """The deprioritised hub metro named in ``location``, or None.
+
+    Location text only: a description mentioning "our Chicago office" says
+    nothing about this role's worksite.
+    """
+    text = (location or '').strip()
+    for label, pattern in getattr(Config, 'DEPRIORITIZED_METROS', []) or []:
+        if re.search(pattern, text, re.I):
+            return label
+    return None
 
 
 def get_preferences(overrides=None):
@@ -279,6 +303,14 @@ def score_location(location, description='', state=None, is_remote=None,
     else:
         score = 50.0
         risks.append('Could not determine the state from the location text')
+
+    # A preferred state or a remote role is never pulled down by a hub name
+    # elsewhere in a multi-location string.
+    preferred_hit = bool(state_u) and state_u in [s.upper() for s in prefs['preferred_states']]
+    hub = None if (preferred_hit or remote_type == 'remote') else hub_metro(loc_text)
+    if hub:
+        score = min(score, Config.DEPRIORITIZED_METRO_SCORE)
+        risks.append(f'{hub} is a saturated hub market - deprioritised unless the role is remote')
 
     if remote_type == 'hybrid':
         if prefs['allow_hybrid']:

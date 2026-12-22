@@ -73,6 +73,9 @@ SOURCE_DIRECTNESS = {
     'remoteok': 30.0,
     'themuse': 30.0,
     'adzuna': 25.0,
+    # A public, searchable job index: an aggregator, however employer-direct
+    # the link it relays.
+    'freehire': 25.0,
     'jsearch': 25.0,
     # Everyone already searches these
     'linkedin': 5.0,

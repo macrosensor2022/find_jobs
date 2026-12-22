@@ -383,18 +383,15 @@ def industry_radar(db, Job, limit=12, days=30):
     Industries with too few jobs report opportunity UNKNOWN rather than a made-up
     ranking. Competition is UNKNOWN unless legitimate evidence exists.
     """
-    from services.industry import industry_opportunity
+    from services.industry import opportunity_from_jobs, opportunity_pool_query
 
-    industries = set(
-        j.industry for j in Job.query.filter(Job.industry.isnot(None)).all()
-        if j.industry and j.industry != 'UNKNOWN'
-    )
-    rows = []
-    for industry in industries:
-        opp = industry_opportunity(db, Job, industry, days=days)
-        if opp['count'] == 0:
-            continue
-        rows.append(opp)
+    # One scan of the pool, grouped here. One query per industry made SQLite
+    # walk the whole table 40+ times (its planner prefers the is_hidden index).
+    by_industry = {}
+    for job in opportunity_pool_query(Job, days).filter(Job.industry.isnot(None)):
+        if job.industry and job.industry != 'UNKNOWN':
+            by_industry.setdefault(job.industry, []).append(job)
+    rows = [opportunity_from_jobs(industry, jobs) for industry, jobs in by_industry.items()]
     rows.sort(key=lambda r: (r['opportunity_score'] or 0), reverse=True)
     return rows[:limit]
 

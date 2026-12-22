@@ -1,5 +1,6 @@
 """Text normalization helpers shared by the scoring services."""
 
+import functools
 import re
 import html as _html
 
@@ -12,7 +13,13 @@ def clean_html(text):
     """Strip tags and entities, collapse whitespace."""
     if not text:
         return ''
-    out = _TAG_RE.sub(' ', str(text))
+    # Scoring one posting cleans the same description dozens of times.
+    return _clean_html(text if isinstance(text, str) else str(text))
+
+
+@functools.lru_cache(maxsize=256)
+def _clean_html(text):
+    out = _TAG_RE.sub(' ', text)
     out = _html.unescape(out)
     return _WS_RE.sub(' ', out).strip()
 
@@ -24,7 +31,12 @@ def normalize(text):
 
 def sentences(text, min_len=12, max_len=400):
     """Split description text into sentence-ish chunks usable as evidence."""
-    cleaned = clean_html(text)
+    return list(_sentences(clean_html(text), min_len, max_len))
+
+
+@functools.lru_cache(maxsize=256)
+def _sentences(cleaned, min_len, max_len):
+    # find_evidence splits the same posting once per pattern it looks for.
     if not cleaned:
         return []
     parts = _SENTENCE_SPLIT_RE.split(cleaned)
@@ -37,7 +49,7 @@ def sentences(text, min_len=12, max_len=400):
             out.append(part)
         elif len(part) > max_len:
             out.append(part[:max_len].rsplit(' ', 1)[0] + '...')
-    return out
+    return tuple(out)
 
 
 def find_evidence(text, pattern):
@@ -56,6 +68,14 @@ def find_evidence(text, pattern):
         full = clean_html(text)
         start = max(0, match.start() - 90)
         end = min(len(full), match.end() + 90)
+        # Cut at word boundaries: a raw window quoted "tness benefits ... We
+        # do sponsor" and "h long-term business needs" on the card.
+        if start > 0:
+            space = full.find(' ', start, match.start())
+            start = space + 1 if space != -1 else match.start()
+        if end < len(full):
+            space = full.rfind(' ', match.end(), end)
+            end = space if space > 0 else end
         return full[start:end].strip()
     return None
 
@@ -68,6 +88,18 @@ def word_present(term, text):
     if not term or not text:
         return False
     term_l = term.lower()
+    # Every match contains the term's text up to its first space verbatim
+    # (only spaces widen to separators), so a plain substring test rules
+    # most terms out before any regex runs. Scoring one posting asks this
+    # tens of thousands of times; the regex scan alone made storing a
+    # 65-row feed take ~25s.
+    if term_l.split(' ', 1)[0] not in text.lower():
+        return False
+    return bool(_word_pattern(term_l).search(text))
+
+
+@functools.lru_cache(maxsize=8192)
+def _word_pattern(term_l):
     # Tolerate a trailing plural on the last token ("data pipeline" must match
     # "data pipelines") without loosening short/ambiguous terms like "r".
     plural = r's?' if len(term_l) >= 4 and term_l[-1].isalpha() and term_l[-1] != 's' else ''
@@ -78,7 +110,7 @@ def word_present(term, text):
         pattern = rf'(?<![a-z0-9]){escaped}{plural}(?![a-z0-9])'
     else:
         pattern = rf'(?<![a-z0-9]){re.escape(term_l)}{plural}(?![a-z0-9])'
-    return bool(re.search(pattern, text, re.I))
+    return re.compile(pattern, re.I)
 
 
 def tokens(text):

@@ -981,6 +981,10 @@
 /* §5 — the one-line "why this is recommended" */
 .why-rec { margin: 6px 0 2px; font-size: .8rem; color: #cbd5e1; }
 .why-rec strong { color: #e2e8f0; }
+.elig-notes { margin: 2px 0; font-size: .78rem; color: #cbd5e1; }
+.elig-notes summary { cursor: pointer; color: #fbbf24; }
+.elig-notes ul { margin: 4px 0 0 18px; padding: 0; }
+.elig-failed strong { color: #f87171; }
 
 @media (max-width: 640px) {
     .family-nav { gap: 6px; }
@@ -1082,3 +1086,83 @@
     .refresh-actions { margin-left: 0; width: 100%; }
     .refresh-table { display: block; overflow-x: auto; }
 }
+
+/* ---- Actionable shortlist (Today) --------------------------------------- */
+
+.shortlist-panel {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--border-radius);
+    padding: 16px 18px;
+    margin-bottom: 18px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.sl-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.sl-top h2 { margin: 0; font-size: 1.15rem; }
+.sl-section { margin-top: 14px; }
+.sl-section h3 { margin: 0 0 6px; font-size: 0.95rem; }
+
+.sl-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+    gap: 12px;
+}
+
+.sl-card {
+    border: 1px solid var(--border-color);
+    border-radius: var(--border-radius-sm);
+    padding: 12px 14px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.sl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sl-score { font-weight: 700; color: var(--text-muted); }
+.sl-title { margin: 8px 0 2px; font-size: 0.95rem; }
+.sl-company { font-weight: 400; color: var(--text-muted); }
+.sl-meta { margin: 2px 0; font-size: 0.78rem; color: var(--text-muted); }
+.sl-why { margin: 6px 0; font-size: 0.85rem; }
+.sl-issue { margin: 4px 0; font-size: 0.82rem; color: var(--warning); }
+.sl-details { margin-top: 6px; font-size: 0.8rem; }
+.sl-details ul { margin: 6px 0; padding-left: 18px; }
+.sl-details q { font-style: italic; }
+.sl-actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.sl-conf-low { border-style: dashed; }
+.sl-why ul { margin: 4px 0 0; padding-left: 18px; }
+.sl-quote { margin: 2px 0; font-size: 0.78rem; color: var(--text-muted); }
+.sl-quote q, .sl-why q { font-style: italic; }
+.sl-ok { color: var(--success); }
+.sl-bad { color: var(--danger); }
+.sl-unknown { color: var(--text-muted); }
+/* The employer button is the card's main action; only a verified
+   destination gets it (services/apply_link). */
+.sl-apply { font-weight: 600; padding: 8px 16px; }
+.sl-unverified { font-size: 0.8rem; color: var(--text-muted); align-self: center; }
+.sl-exp { margin: 6px 0; font-size: 0.82rem; }
+.sl-exp p { margin: 0; }
+.sl-exp ul, .sl-auth-summary { margin: 4px 0; padding-left: 18px; font-size: 0.8rem; }
+.sl-exp q, .sl-auth-summary q { font-style: italic; }
+.sl-link-status { margin-top: 6px; }
+.detail-apply-link { margin: 10px 0; }
+.sl-cat-confirmed { border-left: 3px solid var(--success); }
+.sl-cat-conflict { border-left: 3px solid var(--danger); }
+.sl-running { margin: 6px 0 0; font-size: 0.82rem; flex-basis: 100%; }
+.sl-section > summary { cursor: pointer; margin-bottom: 6px; }
+.sl-alerts { display: grid; gap: 8px; margin: 10px 0; }
+.sl-alert {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--warning);
+    border-radius: var(--border-radius-sm);
+    font-size: 0.84rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.sl-alert > i { color: var(--warning); margin-top: 3px; }
+.sl-alert-conflict { border-color: var(--danger); }
+.sl-alert-conflict > i { color: var(--danger); }
+.sl-alert-actions { grid-column: 2; display: flex; gap: 8px; flex-wrap: wrap; }

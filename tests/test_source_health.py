@@ -49,6 +49,10 @@ class TestSourceEnablement(unittest.TestCase):
         self.assertIn('JSEARCH_API_KEY', status['reason'])
 
         self._set('JSEARCH_API_KEY', 'super-secret-value')
+        # A metered source also needs its quota limits before it may run.
+        quotas = dict(Config.API_QUOTAS)
+        quotas['jsearch'] = dict(quotas['jsearch'], daily=10**6, cycle=10**6, reset_day=1)
+        self._set('API_QUOTAS', quotas)
         enabled = source_health.source_status('jsearch')
         self.assertTrue(enabled['enabled'])
         # Nothing in the payload may carry the secret itself.

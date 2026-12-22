@@ -98,51 +98,63 @@ class Config:
     # V2 career families.
     DEFAULT_TARGET_ROLE = os.getenv(
         'DEFAULT_TARGET_ROLE',
-        'Software / AI / ML / Data / Database / Analytics / Cloud Engineering '
-        '— Full-Time Early Career',
+        'Data / Analytics / BI / Database / AI / ML / Backend Engineering '
+        '— Full-Time Early Career & 2027 New Grad',
     )
-    # Synced from LinkedIn PDF export Profile (1).pdf — Aug 19, 2026
+    # Candidate-supplied profile, 2026-10-27. Replaces the LinkedIn-PDF summary
+    # of 2026-08-19, which called the Bangor role a co-op and listed roles
+    # (GTA, Bluebase) and tools (Azure, Spark) the candidate did not restate.
     PROFILE_SUMMARY = (
-        "Data Engineering Co-op @ Bangor Savings Bank (Jul–Aug 2026, Bangor ME): "
-        "T-SQL audit framework for SQL Server service accounts (Agent, SSISDB, credentials, "
-        "proxies, roles, sessions); extended production data mart with DimTags via SQL Server + SSIS; "
-        "ETL package updates, data-quality filters, Git/Azure DevOps production promotions; "
-        "partnered with Data & Analytics / Reporting for BI-facing pipelines. "
-        "MS CS @ Northeastern (Sep 2025–May 2027), Portland ME / Boston. "
-        "RA – Steelcase conversational intelligence (Feb–May 2026, Roux Working Lab: AI/NLP, embeddings). "
-        "GTA – Algorithms (Jan–Apr 2026). "
-        "Prior: Data Science Intern @ Besant (Python, MySQL, Power BI, ETL, Fernet); "
-        "Software Developer Intern @ Bluebase (Flask on AWS EC2, Nginx, Linux). "
-        "Stack: Python | SQL | SQL Server | T-SQL | SSIS | Azure | Azure DevOps | AWS | "
-        "ETL | Data Modeling | Power BI | AI/NLP | ML | Git. "
-        "Top skills on LinkedIn: Microsoft 365 Copilot, SSMS, Azure DevOps."
+        "M.S. Computer Science, Northeastern University (Roux Institute), GPA 4.0, "
+        "expected May 2027; B.E. Computer Science and Engineering, Anna University, "
+        "June 2025. Based in Portland, ME; open to relocate anywhere in the US. "
+        "F-1 student planning post-completion OPT then STEM OPT; earliest full-time "
+        "start June 2027. "
+        "Experience: Data Engineer Intern @ Bangor Savings Bank (Jul-Aug 2026: T-SQL "
+        "security-audit framework, SQL Server/SSIS ETL, Git + Azure DevOps releases); "
+        "Research Assistant, Applied AI Evaluation @ Roux Institute (Feb-Jun 2026: "
+        "Python evaluation and data-quality tools); Founder & Technical Lead @ Synvix "
+        "(May 2026-present); Data Scientist Intern @ Besant Technologies (Feb-Aug 2025). "
+        "Strongest production tools: SQL/T-SQL, SQL Server, SSIS, Python, Git, Azure DevOps."
     )
+
+    # Where the candidate lives now. Not a search restriction (see
+    # PREFERRED_STATES); the Profile page shows it.
+    CANDIDATE_LOCATION = os.getenv('CANDIDATE_LOCATION', 'Portland, Maine, United States')
 
     GITHUB_PROFILE = os.getenv('GITHUB_PROFILE', 'https://github.com/macrosensor2022')
     RESUME_PATH = os.getenv('RESUME_PATH', '')
     
     # LinkedIn crawl seeds — TARGET_STATES metros (more locations, not harder paging).
+    # Priority markets first (candidate's 2026-10-27 strategy), then the
+    # secondary list, then the saturated hubs — kept, not excluded.
     LINKEDIN_LOCATIONS = [
+        "Charlotte, North Carolina",
+        "Raleigh, North Carolina",
+        "Durham, North Carolina",
+        "Columbus, Ohio",
+        "Cincinnati, Ohio",
+        "Cleveland, Ohio",
+        "Minneapolis, Minnesota",
+        "Saint Paul, Minnesota",
+        "Milwaukee, Wisconsin",
+        "Madison, Wisconsin",
+        "Pittsburgh, Pennsylvania",
+        "Indianapolis, Indiana",
+        "St. Louis, Missouri",
+        "Kansas City, Missouri",
+        "Atlanta, Georgia",
+        "Detroit, Michigan",
+        "Ann Arbor, Michigan",
+        "Grand Rapids, Michigan",
+        "Bentonville, Arkansas",
+        "Fayetteville, Arkansas",
         "Portland, Maine",
-        "Bangor, Maine",
+        "New York, New York",
         "Boston, Massachusetts",
-        "Hartford, Connecticut",
-        "Newark, New Jersey",
+        "Chicago, Illinois",
         "Dallas, Texas",
         "Austin, Texas",
-        "Houston, Texas",
-        "New York, New York",
-        "Philadelphia, Pennsylvania",
-        "Baltimore, Maryland",
-        "Arlington, Virginia",
-        "Washington, DC",
-        "Charlotte, North Carolina",
-        "Nashville, Tennessee",
-        "Columbus, Ohio",
-        "Minneapolis, Minnesota",
-        "Phoenix, Arizona",
-        "Salt Lake City, Utah",
-        "Denver, Colorado",
         "United States",
         "Remote",
     ]
@@ -154,7 +166,7 @@ class Config:
     # Legacy alias used by older scrapers. The live ranking path uses
     # PREFERRED_STATES from user preferences (editable in the UI).
     TARGET_STATES = [
-        'MA', 'ME', 'CT', 'NJ', 'TX', 'NY', 'PA', 'MD', 'VA', 'DC',
+        'NC', 'OH', 'MN', 'WI', 'PA', 'IN', 'MO', 'GA', 'MI', 'AR', 'ME',
     ]
     # Empty by default. This used to be ['CA', 'WA', 'OR'], applied to every
     # search — which removed a large share of the AI/ML and software postings
@@ -185,7 +197,8 @@ class Config:
     # invented for them.
     ATS_BOARDS = [
         {'platform': 'greenhouse', 'slug': 'toast', 'company': 'Toast', 'hint': 'Boston, MA'},
-        {'platform': 'greenhouse', 'slug': 'hubspot', 'company': 'HubSpot', 'hint': 'Cambridge, MA'},
+        # careers.hubspot.com embeds `for=hubspotjobs`; the old `hubspot` board 404s.
+        {'platform': 'greenhouse', 'slug': 'hubspotjobs', 'company': 'HubSpot', 'hint': 'Cambridge, MA'},
         {'platform': 'greenhouse', 'slug': 'cloudflare', 'company': 'Cloudflare', 'hint': 'Austin, TX'},
         {'platform': 'greenhouse', 'slug': 'twilio', 'company': 'Twilio', 'hint': 'Austin, TX'},
         {'platform': 'greenhouse', 'slug': 'datadog', 'company': 'Datadog', 'hint': 'New York, NY'},
@@ -235,7 +248,138 @@ class Config:
         {'platform': 'ashby', 'slug': 'linear', 'company': 'Linear', 'hint': 'Developer tools'},
         {'platform': 'ashby', 'slug': 'openai', 'company': 'OpenAI', 'hint': 'AI research'},
         {'platform': 'ashby', 'slug': 'runway', 'company': 'Runway', 'hint': 'AI / media'},
+
+        # ---- Early-career (2027 new grad) employers ----------------------
+        # Each slug returned HTTP 200 with a non-empty payload when probed on
+        # 2026-11-04, and was kept because its board lists explicit early-
+        # career / new-grad / 2027 roles or several non-senior data roles.
+        {'platform': 'greenhouse', 'slug': 'databricks', 'company': 'Databricks', 'hint': 'Data platform'},
+        {'platform': 'greenhouse', 'slug': 'affirm', 'company': 'Affirm', 'hint': 'Financial services'},
+        {'platform': 'greenhouse', 'slug': 'lyft', 'company': 'Lyft', 'hint': 'Transportation'},
+        {'platform': 'greenhouse', 'slug': 'pinterest', 'company': 'Pinterest', 'hint': 'Consumer tech'},
+        {'platform': 'greenhouse', 'slug': 'mongodb', 'company': 'MongoDB', 'hint': 'Database'},
+        {'platform': 'greenhouse', 'slug': 'scaleai', 'company': 'Scale AI', 'hint': 'AI data'},
+        {'platform': 'greenhouse', 'slug': 'roblox', 'company': 'Roblox', 'hint': 'Gaming'},
+        {'platform': 'greenhouse', 'slug': 'jumptrading', 'company': 'Jump Trading', 'hint': 'Trading'},
+        {'platform': 'greenhouse', 'slug': 'imc', 'company': 'IMC Trading', 'hint': 'Trading'},
+        {'platform': 'greenhouse', 'slug': 'point72', 'company': 'Point72', 'hint': 'Asset management'},
+        {'platform': 'greenhouse', 'slug': 'verkada', 'company': 'Verkada', 'hint': 'Security hardware'},
+        {'platform': 'greenhouse', 'slug': 'figma', 'company': 'Figma', 'hint': 'Design tools'},
+        {'platform': 'greenhouse', 'slug': 'coinbase', 'company': 'Coinbase', 'hint': 'Financial services'},
+        {'platform': 'greenhouse', 'slug': 'brex', 'company': 'Brex', 'hint': 'Financial services'},
+        {'platform': 'greenhouse', 'slug': 'drweng', 'company': 'DRW', 'hint': 'Trading'},
+        {'platform': 'greenhouse', 'slug': 'aqr', 'company': 'AQR Capital Management', 'hint': 'Asset management'},
+        {'platform': 'greenhouse', 'slug': 'anthropic', 'company': 'Anthropic', 'hint': 'AI research'},
+        {'platform': 'greenhouse', 'slug': 'block', 'company': 'Block', 'hint': 'Financial services'},
+        {'platform': 'greenhouse', 'slug': 'relativity', 'company': 'Relativity Space', 'hint': 'Aerospace'},
+        {'platform': 'greenhouse', 'slug': 'sigmacomputing', 'company': 'Sigma Computing', 'hint': 'Analytics / BI'},
+        {'platform': 'greenhouse', 'slug': 'doordashusa', 'company': 'DoorDash', 'hint': 'Logistics / marketplace'},
+        {'platform': 'greenhouse', 'slug': 'oscar', 'company': 'Oscar Health', 'hint': 'Health insurance'},
+        {'platform': 'greenhouse', 'slug': 'robinhood', 'company': 'Robinhood', 'hint': 'Financial services'},
+        {'platform': 'lever', 'slug': 'veeva', 'company': 'Veeva Systems', 'hint': 'Life sciences software'},
+        {'platform': 'lever', 'slug': 'zoox', 'company': 'Zoox', 'hint': 'Autonomous transportation'},
+        {'platform': 'ashby', 'slug': 'snowflake', 'company': 'Snowflake', 'hint': 'Data platform'},
+        {'platform': 'ashby', 'slug': 'notion', 'company': 'Notion', 'hint': 'Productivity software'},
     ]
+
+    # ---- Workday employer career sites ----------------------------------------
+    # Universities, health systems, banks, insurers and manufacturers in the
+    # priority markets post on Workday, not on the startup ATSs above. Each
+    # (host, site) pair was confirmed on 2026-10-28 to answer the public CXS
+    # search that the career site itself calls (`POST /wday/cxs/{tenant}/
+    # {site}/jobs`, no login; robots.txt allows the site paths). 34 other
+    # guessed tenants answered 422/404 and were left out rather than guessed
+    # at (AGENTS.md #30). Fetched by the `ats` source.
+    WORKDAY_BOARDS = [
+        # Universities
+        {'host': 'psu.wd1.myworkdayjobs.com', 'site': 'PSU_Staff', 'company': 'Penn State University'},
+        {'host': 'osu.wd1.myworkdayjobs.com', 'site': 'OSUCareers', 'company': 'The Ohio State University'},
+        {'host': 'cmu.wd115.myworkdayjobs.com', 'site': 'CMU', 'company': 'Carnegie Mellon University'},
+        {'host': 'wustl.wd1.myworkdayjobs.com', 'site': 'External', 'company': 'Washington University in St. Louis'},
+        {'host': 'tamus.wd1.myworkdayjobs.com', 'site': 'System-wide_External', 'company': 'Texas A&M University System'},
+        {'host': 'rochester.wd5.myworkdayjobs.com', 'site': 'UR_Staff', 'company': 'University of Rochester'},
+        # Health systems and insurers
+        {'host': 'highmarkhealth.wd1.myworkdayjobs.com', 'site': 'highmark', 'company': 'Highmark Health'},
+        {'host': 'cardinalhealth.wd1.myworkdayjobs.com', 'site': 'EXT', 'company': 'Cardinal Health'},
+        {'host': 'elevancehealth.wd1.myworkdayjobs.com', 'site': 'ANT', 'company': 'Elevance Health'},
+        {'host': 'centene.wd5.myworkdayjobs.com', 'site': 'Centene_External', 'company': 'Centene'},
+        {'host': 'nationwide.wd1.myworkdayjobs.com', 'site': 'Nationwide_Career', 'company': 'Nationwide'},
+        {'host': 'aoins.wd5.myworkdayjobs.com', 'site': 'AutoOwners', 'company': 'Auto-Owners Insurance'},
+        # Banks
+        {'host': 'usbank.wd1.myworkdayjobs.com', 'site': 'US_Bank_Careers', 'company': 'U.S. Bank'},
+        {'host': 'pnc.wd5.myworkdayjobs.com', 'site': 'External', 'company': 'PNC'},
+        {'host': 'truist.wd1.myworkdayjobs.com', 'site': 'Careers', 'company': 'Truist'},
+        # Manufacturers, retail and engineering
+        {'host': 'mpc.wd1.myworkdayjobs.com', 'site': 'MPCCareers', 'company': 'Marathon Petroleum'},
+        {'host': 'tti.wd1.myworkdayjobs.com', 'site': 'Milwaukee', 'company': 'Milwaukee Tool'},
+        {'host': 'tysonfoods.wd5.myworkdayjobs.com', 'site': 'TSN', 'company': 'Tyson Foods'},
+        {'host': 'medtronic.wd1.myworkdayjobs.com', 'site': 'MedtronicCareers', 'company': 'Medtronic'},
+        {'host': 'target.wd5.myworkdayjobs.com', 'site': 'targetcareers', 'company': 'Target'},
+        {'host': 'generalmotors.wd5.myworkdayjobs.com', 'site': 'Careers_GM', 'company': 'General Motors'},
+        {'host': 'stryker.wd1.myworkdayjobs.com', 'site': 'StrykerCareers', 'company': 'Stryker'},
+        {'host': 'homedepot.wd5.myworkdayjobs.com', 'site': 'CareerDepot', 'company': 'The Home Depot'},
+        {'host': 'hntb.wd5.myworkdayjobs.com', 'site': 'hntb_careers', 'company': 'HNTB'},
+        {'host': 'redhat.wd5.myworkdayjobs.com', 'site': 'jobs', 'company': 'Red Hat'},
+        # Added 2026-11-04: each (host, site) answered the public CXS search
+        # with HTTP 200 and live postings. Guessed tenants that answered
+        # 401/404/422 (Dell, Liberty Mutual, Boston Scientific, Walmart, Morgan
+        # Stanley, BNY, Northrop Grumman, Wayfair, Vertex, MassMutual, BMS,
+        # Progressive) were left out rather than guessed at (#30).
+        {'host': 'capitalone.wd12.myworkdayjobs.com', 'site': 'Capital_One', 'company': 'Capital One'},
+        {'host': 'salesforce.wd12.myworkdayjobs.com', 'site': 'External_Career_Site', 'company': 'Salesforce'},
+        {'host': 'nvidia.wd5.myworkdayjobs.com', 'site': 'NVIDIAExternalCareerSite', 'company': 'NVIDIA'},
+        {'host': 'adobe.wd5.myworkdayjobs.com', 'site': 'external_experienced', 'company': 'Adobe'},
+        {'host': 'intel.wd1.myworkdayjobs.com', 'site': 'External', 'company': 'Intel'},
+        {'host': 'mastercard.wd1.myworkdayjobs.com', 'site': 'CorporateCareers', 'company': 'Mastercard'},
+        {'host': 'fmr.wd1.myworkdayjobs.com', 'site': 'FidelityCareers', 'company': 'Fidelity Investments'},
+        {'host': 'statestreet.wd1.myworkdayjobs.com', 'site': 'Global', 'company': 'State Street'},
+        {'host': 'travelers.wd5.myworkdayjobs.com', 'site': 'External', 'company': 'The Travelers Companies'},
+        {'host': 'mmc.wd1.myworkdayjobs.com', 'site': 'mmc', 'company': 'Marsh McLennan'},
+        {'host': '3m.wd1.myworkdayjobs.com', 'site': 'Search', 'company': '3M'},
+        {'host': 'bah.wd1.myworkdayjobs.com', 'site': 'BAH_Jobs', 'company': 'Booz Allen'},
+        {'host': 'leidos.wd5.myworkdayjobs.com', 'site': 'External', 'company': 'Leidos'},
+        {'host': 'thermofisher.wd5.myworkdayjobs.com', 'site': 'ThermoFisherCareers', 'company': 'Thermo Fisher Scientific'},
+        {'host': 'keybank.wd5.myworkdayjobs.com', 'site': 'External_Career_Site', 'company': 'KeyBank'},
+        {'host': 'wellington.wd5.myworkdayjobs.com', 'site': 'External', 'company': 'Wellington Management'},
+        {'host': 'cvshealth.wd1.myworkdayjobs.com', 'site': 'CVS_Health_Careers', 'company': 'CVS Health'},
+        {'host': 'pfizer.wd1.myworkdayjobs.com', 'site': 'PfizerCareers', 'company': 'Pfizer'},
+        {'host': 'jj.wd5.myworkdayjobs.com', 'site': 'JJ', 'company': 'Johnson & Johnson'},
+        {'host': 'blackrock.wd1.myworkdayjobs.com', 'site': 'BlackRock_Professional', 'company': 'BlackRock'},
+        {'host': 'humana.wd5.myworkdayjobs.com', 'site': 'Humana_External_Career_Site', 'company': 'Humana'},
+        {'host': 'cigna.wd5.myworkdayjobs.com', 'site': 'cignacareers', 'company': 'Cigna'},
+        {'host': 'usaa.wd1.myworkdayjobs.com', 'site': 'USAAJOBSWD', 'company': 'USAA'},
+        {'host': 'allstate.wd5.myworkdayjobs.com', 'site': 'allstate_careers', 'company': 'Allstate'},
+        {'host': 'gevernova.wd5.myworkdayjobs.com', 'site': 'Vernova_ExternalSite', 'company': 'GE Vernova'},
+    ]
+    # One search request per term per site (first page only). Workday's search
+    # is fuzzy, so terms are phrases and every result still has to pass the
+    # title classifier.
+    WORKDAY_SEARCH_TERMS = [
+        t.strip() for t in os.getenv(
+            'WORKDAY_SEARCH_TERMS',
+            'data engineer,data analyst,database,business intelligence,'
+            'analytics,software engineer,software developer,machine learning,'
+            'new grad,early career',
+        ).split(',') if t.strip()
+    ]
+    WORKDAY_PAGE_SIZE = int(os.getenv('WORKDAY_PAGE_SIZE', '20'))
+    # Detail reads (the only source of a real posting date and the canonical
+    # posting URL) are budgeted per site and per run. A posting already stored
+    # needs none: its rediscovery only moves `last_seen`.
+    WORKDAY_DETAIL_BUDGET_PER_BOARD = int(os.getenv('WORKDAY_DETAIL_BUDGET_PER_BOARD', '12'))
+    WORKDAY_DETAIL_BUDGET = int(os.getenv('WORKDAY_DETAIL_BUDGET', '400'))
+    WORKDAY_REQUEST_PAUSE_SECONDS = float(os.getenv('WORKDAY_REQUEST_PAUSE_SECONDS', '0.3'))
+    # Employer boards are independent hosts and are read concurrently. One
+    # Workday tenant is always read by a single worker, serially, with the
+    # pause above, so per-host pacing is unchanged; these bound how many
+    # boards / tenants are in flight at once.
+    ATS_FETCH_CONCURRENCY = int(os.getenv('ATS_FETCH_CONCURRENCY', '6'))
+    WORKDAY_TENANT_CONCURRENCY = int(os.getenv('WORKDAY_TENANT_CONCURRENCY', '8'))
+    # Timeouts, dropped connections, 429 and 5xx are retried this many times
+    # (linear backoff) before a board is reported unreachable.
+    ATS_FETCH_RETRIES = int(os.getenv('ATS_FETCH_RETRIES', '1'))
+    ATS_RETRY_BACKOFF_SECONDS = float(os.getenv(
+        'ATS_RETRY_BACKOFF_SECONDS', '0' if UNDER_TEST else '2'))
 
     # Legacy location strings for post-filter (prefer TARGET_STATES)
     # ---- Locations (V2 §7) -----------------------------------------------
@@ -310,39 +454,85 @@ class Config:
     ADZUNA_APP_ID = os.getenv('ADZUNA_APP_ID', '')
     ADZUNA_APP_KEY = os.getenv('ADZUNA_APP_KEY', '')
     MAX_ADZUNA_CALLS = int(os.getenv('MAX_ADZUNA_CALLS', '20'))
-    ADZUNA_COUNTRIES = ['us', 'in']
+    # U.S. only: the search is for a U.S. full-time new-grad role (May 2027
+    # graduation). India searches were removed 2026-12-14; with them, 8 of
+    # every 20 Adzuna calls went to listings that could never qualify.
+    ADZUNA_COUNTRIES = ['us']
     ADZUNA_LOCATIONS_US = [
         'Boston, MA', 'Dallas, TX', 'Austin, TX', 'Hartford, CT',
         'Charlotte, NC', 'Remote',
     ]
-    ADZUNA_LOCATIONS_IN = [
-        'Bangalore', 'Hyderabad', 'Chennai', 'Mumbai', 'Pune', 'Remote',
-    ]
+    ADZUNA_LOCATIONS_IN = []
 
     # JSearch (RapidAPI / OpenWeb Ninja) — free ~200 calls/month; use sparingly
     JSEARCH_API_KEY = os.getenv('JSEARCH_API_KEY', '')
     JSEARCH_HOST = os.getenv('JSEARCH_HOST', 'jsearch.p.rapidapi.com')
+    # JSearch v5 serves job search at /search-v2; /search returns 404
+    # (checked 2026-12-14 against the RapidAPI dashboard's working request).
     JSEARCH_BASE_URL = os.getenv(
         'JSEARCH_BASE_URL',
-        'https://jsearch.p.rapidapi.com/search',
+        'https://jsearch.p.rapidapi.com/search-v2',
     )
+    # `all` is what the dashboard's working request sends; the ingest age
+    # filter (SCRAPE_MAX_AGE_DAYS) still drops old postings by date_posted.
+    JSEARCH_DATE_POSTED = os.getenv('JSEARCH_DATE_POSTED', 'all')
     MAX_JSEARCH_CALLS = int(os.getenv('MAX_JSEARCH_CALLS', '8'))
     JSEARCH_CORE_ROLES = [
         'Data Engineer',
         'Analytics Engineer',
         'ETL Developer',
-        'Data Engineer Intern',
     ]
+    # U.S. full-time, entry level / new grad only (2026-12-14): the India and
+    # internship queries were removed. One call per query, so the list length
+    # is the per-run cost at MAX_JSEARCH_CALLS >= len(JSEARCH_QUERIES).
     JSEARCH_QUERIES = [
+        'Entry level Data Engineer in United States',
+        'New grad Data Engineer 2027 in United States',
+        'Associate Data Engineer in United States',
         'Data Engineer in Boston, MA, USA',
         'Data Engineer in Dallas, TX, USA',
-        'Data Engineer Intern in United States',
         'Analytics Engineer in Austin, TX, USA',
-        'Data Engineer in Bangalore, India',
-        'Data Engineer in Hyderabad, India',
-        'ETL Developer in Chennai, India',
-        'Data Engineer Intern in India',
+        'Entry level Analytics Engineer in United States',
+        'Entry level Data Analyst in United States',
     ]
+
+    # Adzuna searches a fixed list, not the run's discovery terms, so the
+    # persisted rotation cursor (services/api_quota) walks a stable space of
+    # term x location pairs and a 1-call run still covers new ground.
+    ADZUNA_KEYWORDS = [
+        'Data Engineer', 'Analytics Engineer', 'Data Analyst',
+        'ETL Developer', 'Junior Data Engineer', 'Associate Data Engineer',
+    ]
+
+    # ---- Persistent API quotas (services/api_quota.py) ----------------------
+    # Unset limits mean "not configured", which blocks every request rather
+    # than allowing unlimited use. `required` lists the limits a provider must
+    # have before it may send anything.
+    @staticmethod
+    def _quota_int(name):
+        raw = (os.getenv(name) or '').strip()
+        return int(raw) if raw else None
+
+    API_QUOTAS = {
+        'adzuna': {
+            'required': ('total',),
+            'total': _quota_int.__func__('ADZUNA_QUOTA_TOTAL'),
+            'daily': _quota_int.__func__('ADZUNA_QUOTA_DAILY'),
+            'cycle': _quota_int.__func__('ADZUNA_QUOTA_CYCLE'),
+            'reset_day': _quota_int.__func__('ADZUNA_QUOTA_RESET_DAY'),
+            'used_before': _quota_int.__func__('ADZUNA_QUOTA_USED_BEFORE') or 0,
+            'manual_run_calls': _quota_int.__func__('ADZUNA_MANUAL_RUN_CALLS') or 1,
+        },
+        'jsearch': {
+            'required': ('daily', 'cycle', 'reset_day'),
+            'total': _quota_int.__func__('JSEARCH_QUOTA_TOTAL'),
+            'daily': _quota_int.__func__('JSEARCH_QUOTA_DAILY'),
+            'cycle': _quota_int.__func__('JSEARCH_QUOTA_CYCLE'),
+            'reset_day': _quota_int.__func__('JSEARCH_QUOTA_RESET_DAY'),
+            'used_before': _quota_int.__func__('JSEARCH_QUOTA_USED_BEFORE') or 0,
+            'manual_run_calls': _quota_int.__func__('JSEARCH_MANUAL_RUN_CALLS') or 1,
+        },
+    }
 
     # SimplifyJobs / Pitt CSC public GitHub listing feeds (no API key)
     GITHUB_SIMPLIFY_FEEDS = [
@@ -588,19 +778,20 @@ class Config:
         {
             'degree': 'MS',
             'field': 'Computer Science',
-            'school': 'Northeastern University',
+            'school': 'Northeastern University, Roux Institute',
             'gpa': 4.0,
-            # Sep 2025 - May 2027. User-confirmed 2026-09-10.
+            # Expected May 2027 (restated by the user 2026-10-27). Only the
+            # month is known; the day is a placeholder kept from 2026-09-10.
             'end_date': '2027-05-15',
             'is_current': True,
         },
         {
-            # Named by the user in the V2 spec (§2); previously unrecorded.
             'degree': 'B.E.',
             'field': 'Computer Science and Engineering',
-            'school': 'Sri Venkateswara College of Engineering / Anna University',
+            'school': 'Anna University',
             'gpa': None,
-            'end_date': None,
+            # Completed June 2025; month precision only.
+            'end_date': '2025-06-30',
             'is_current': False,
         },
     ]
@@ -609,75 +800,145 @@ class Config:
     # Stated by the user, not inferred. These describe the *candidate*; a
     # job's sponsorship status is assessed separately from its own text by
     # services/sponsorship.py and is `unknown` without evidence.
+    #
+    # The plan is post-completion OPT, then the STEM OPT extension.
+    # `stem_opt_eligible` records an *expectation*, not an approval. The
+    # candidate is never a citizen or permanent resident, and no role is
+    # assumed to need no sponsorship.
     WORK_AUTHORIZATION = {
         'status': 'F-1',
         'country': 'US',
         'is_international_student': True,
-        'opt_eligible': True,          # after graduation
-        'stem_opt_eligible': True,     # MS CS is a STEM field
+        'is_us_citizen': False,
+        'is_permanent_resident': False,
+        'opt_eligible': True,          # post-completion OPT, after graduation
+        'stem_opt_eligible': True,     # expected; MS CS is a STEM field
         'needs_future_sponsorship': True,
         'has_permanent_authorization': False,
     }
 
-    # Structured from PROFILE_SUMMARY already stored in this file. Nothing invented.
+    # Earliest full-time start, subject to work authorization and the
+    # employer's own start-date rules. A stated start before this is a hard
+    # failure in services/eligibility.assess_timing; a graduation window is
+    # still compared with the graduation date above.
+    EARLIEST_START_DATE = os.getenv('EARLIEST_START_DATE', '2027-06-01')
+
+    # Verified professional experience, as the user stated it on 2026-10-27.
+    # Bullets are the user's own wording. The earlier GTA (Algorithms) and
+    # Bluebase entries were not restated and are no longer seeded. Month-only
+    # dates use the first / last day of the month.
     EXPERIENCE = [
         {
-            'title': 'Data Engineering Co-op',
+            'title': 'Founder and Technical Lead',
+            'company': 'Synvix',
+            'location': 'Remote',
+            'start_date': '2026-05-01',
+            'end_date': None,
+            'is_current': True,
+            'employment_type': 'founder',
+            'description': (
+                'Led a 3-person team from requirements through launch of a platform '
+                'supporting hundreds of users. Designed backend and database '
+                'integration for submissions and dynamic content. Reviewed '
+                'AI-assisted code changes and contributed to the web front end.'
+            ),
+            'skills_used': ['AI-assisted coding'],
+        },
+        {
+            'title': 'Data Engineer Intern',
             'company': 'Bangor Savings Bank',
             'location': 'Bangor, ME',
             'start_date': '2026-07-01',
             'end_date': '2026-08-31',
-            'employment_type': 'co-op',
+            'is_current': False,
+            'employment_type': 'internship',
             'description': (
-                'T-SQL audit framework for SQL Server service accounts (Agent, SSISDB, '
-                'credentials, proxies, roles, sessions); extended production data mart '
-                'with DimTags via SQL Server + SSIS; ETL package updates, data-quality '
-                'filters, Git/Azure DevOps production promotions; partnered with Data & '
-                'Analytics / Reporting for BI-facing pipelines.'
+                'Built a reusable T-SQL security-audit framework across 3 environments, '
+                'reducing review time from 3 hours to 20 minutes per server; the team '
+                'adopted it for continued use. Extended SQL Server/SSIS ETL pipelines '
+                'and shipped 3 production releases using Git and Azure DevOps. '
+                'Reconciled outputs against source totals to catch discrepancies before '
+                'reporting. Delivered a data model used by 3 business dashboards.'
             ),
             'skills_used': [
-                'SQL Server', 'T-SQL', 'SSIS', 'Azure DevOps', 'ETL', 'Data Modeling',
+                'T-SQL', 'SQL', 'SQL Server', 'SSIS', 'ETL', 'Data Pipelines', 'Git',
+                'Azure DevOps', 'Reconciliation', 'Data Modeling',
             ],
         },
         {
-            'title': 'Research Assistant – Conversational Intelligence',
-            'company': 'Steelcase / Roux Working Lab',
+            'title': 'Research Assistant, Applied AI Evaluation',
+            'company': 'Northeastern University, Roux Institute',
             'location': 'Portland, ME',
             'start_date': '2026-02-01',
-            'end_date': '2026-05-31',
+            'end_date': '2026-06-30',
+            'is_current': False,
             'employment_type': 'research',
-            'description': 'Conversational intelligence research: AI/NLP, embeddings.',
-            'skills_used': ['Python', 'NLP', 'Embeddings', 'Machine Learning'],
+            'description': (
+                'Built Python evaluation and data-quality tools for a '
+                'Steelcase-partnered document assistant. Processed a 220,000-row '
+                'dataset and identified 14 categories of data defects affecting '
+                'downstream analysis. Evaluated 200 assistant sessions and traced 85% '
+                'of observed failures to retrieval. Created 8 reusable tools, including '
+                'a monitoring dashboard, and presented findings to the Data and '
+                'Analytics Director.'
+            ),
+            'skills_used': [
+                'Python', 'Data Quality', 'Data Validation', 'LLM Evaluation',
+                'Dashboarding',
+            ],
         },
         {
-            'title': 'Graduate Teaching Assistant – Algorithms',
-            'company': 'Northeastern University',
-            'location': 'Boston, MA',
-            'start_date': '2026-01-01',
-            'end_date': '2026-04-30',
-            'employment_type': 'part-time',
-            'description': 'Graduate teaching assistant for Algorithms.',
-            'skills_used': ['Python'],
-        },
-        {
-            'title': 'Data Science Intern',
-            'company': 'Besant',
-            'location': None,
-            'start_date': None,
-            'end_date': None,
+            'title': 'Data Scientist Intern (Full-Time)',
+            'company': 'Besant Technologies',
+            'location': 'Chennai, India',
+            'start_date': '2025-02-01',
+            'end_date': '2025-08-31',
+            'is_current': False,
             'employment_type': 'internship',
-            'description': 'Python, MySQL, Power BI, ETL, Fernet.',
-            'skills_used': ['Python', 'MySQL', 'Power BI', 'ETL'],
+            'description': (
+                'Automated recurring Python data validation. Improved report latency '
+                'through schema redesign and database indexing. (No numeric '
+                'improvement is verified; do not state one.)'
+            ),
+            'skills_used': ['Python', 'Data Validation', 'Relational Databases'],
+        },
+    ]
+
+    # Completed projects. A planned or in-progress project gets status
+    # 'in_progress' and is never presented as finished work.
+    PROJECTS = [
+        {
+            'name': 'JobTracker',
+            'status': 'completed',
+            'url': 'https://github.com/macrosensor2022/find_jobs',
+            'description': (
+                'Multi-source pipeline that ingests job listings from ATS APIs and '
+                'websites, normalizes and deduplicates records, and serves results '
+                'through a Flask API. Includes scheduling, monitoring, and tests.'
+            ),
+            'tech_stack': ['Python', 'Flask', 'SQL', 'REST API', 'Testing'],
         },
         {
-            'title': 'Software Developer Intern',
-            'company': 'Bluebase',
-            'location': None,
-            'start_date': None,
-            'end_date': None,
-            'employment_type': 'internship',
-            'description': 'Flask on AWS EC2, Nginx, Linux.',
-            'skills_used': ['Python', 'Flask', 'AWS', 'Linux'],
+            'name': 'Meesho Reseller Growth and Alert Monitoring',
+            'status': 'completed',
+            'url': None,
+            'description': (
+                'Analyzed 900 orders across 24 resellers, 5 categories, and 4 regions '
+                'using SQL joins, CTEs, aggregations, and LAG window functions. Built an '
+                'auditable rules engine using a 15% change and 30K GMV threshold to '
+                'generate 7 category alerts.'
+            ),
+            'tech_stack': ['Python', 'SQL', 'SQLite', 'pandas', 'Data Analysis'],
+        },
+        {
+            'name': 'Kriegsspiel',
+            'status': 'completed',
+            'url': 'https://github.com/hibernatingnerd/kriegsspiel',
+            'description': (
+                'LLM agent with schema validation, fallback handling, and an audit log '
+                'of model calls. Placed 2nd among 350 teams at SCSP Hackathon 2026.'
+            ),
+            'tech_stack': ['Python', 'Anthropic API', 'Pydantic', 'LLM'],
         },
     ]
 
@@ -700,54 +961,89 @@ class Config:
                     return None
         return None
 
+    # (name, category, proficiency 1-5). This list scores every job — rescore
+    # and scrape pass no DB skills — so it must not overstate. Rebuilt
+    # 2026-10-27 from the user's own list; 5 is reserved for the tools the
+    # user named as their strongest *production* tools. Dropped as not
+    # claimed: Azure (was 5), Azure SQL, Spark, Hadoop, Databricks, C, C++,
+    # TensorFlow, PyTorch, BERT, Transformers, NLP, Machine Learning, Data
+    # Warehousing, Bash. See NOT_CLAIMED_SKILLS.
     PROFILE_SKILLS = [
-        ('Python', 'language', 5),
+        # Strongest demonstrated production tools
         ('SQL', 'language', 5),
-        ('Java', 'language', 3),
-        ('C', 'language', 2),
-        ('C++', 'language', 2),
-        ('T-SQL', 'language', 4),
-        ('Azure', 'cloud', 5),
-        ('Azure SQL', 'cloud', 4),
-        ('Azure DevOps', 'devops', 4),
-        ('AWS', 'cloud', 3),
+        ('T-SQL', 'language', 5),
         ('SQL Server', 'database', 5),
         ('SSIS', 'etl', 5),
-        ('ETL', 'etl', 5),
-        ('ELT', 'etl', 4),
-        ('Data Engineering', 'domain', 5),
-        ('Data Pipelines', 'domain', 5),
-        ('Data Quality', 'domain', 4),
-        ('Data Validation', 'domain', 4),
-        ('Data Warehousing', 'domain', 4),
-        ('Data Modeling', 'domain', 4),
-        ('Spark', 'bigdata', 3),
-        ('Hadoop', 'bigdata', 2),
-        ('Databricks', 'bigdata', 2),
-        ('Power BI', 'bi', 5),
-        ('Machine Learning', 'ml', 3),
-        ('NLP', 'ml', 3),
-        ('Transformers', 'ml', 2),
-        ('BERT', 'ml', 2),
-        ('Embeddings', 'ml', 2),
-        ('TensorFlow', 'ml', 2),
-        ('PyTorch', 'ml', 2),
+        ('Python', 'language', 5),
         ('Git', 'tooling', 4),
-        ('GitHub', 'tooling', 3),
-        ('Docker', 'devops', 3),
-        ('Cloud Computing', 'cloud', 3),
-        ('DevOps', 'devops', 3),
-        # Named in the V2 spec (§2, §14) and previously absent, so postings
-        # asking for them scored no skill match at all.
-        ('Bash', 'language', 3),
-        ('FastAPI', 'framework', 3),
+        ('Azure DevOps', 'devops', 4),
+        # Used professionally (named in the experience bullets)
+        ('ETL', 'etl', 4),
+        ('Data Pipelines', 'domain', 4),
+        ('Data Validation', 'domain', 4),
+        ('Data Quality', 'domain', 4),
+        ('Reconciliation', 'domain', 4),
+        ('Data Modeling', 'domain', 3),
+        ('Relational Databases', 'database', 4),
+        ('LLM Evaluation', 'ml', 3),
+        ('Dashboarding', 'bi', 3),
+        ('AI-assisted coding', 'tooling', 3),
+        # Used in completed projects
+        ('Flask', 'framework', 3),
+        ('REST API', 'domain', 3),
+        ('SQLite', 'database', 3),
+        ('pandas', 'language', 3),
         ('LLM', 'ml', 3),
-        ('RAG', 'ml', 3),
-        ('APIs', 'domain', 4),
-        ('REST API', 'domain', 4),
-        ('Data Integration', 'domain', 4),
-        ('Linux', 'tooling', 3),
+        ('Testing', 'tooling', 3),
+        ('Data Analysis', 'domain', 3),
+        # Listed by the user; where they were used was not stated
+        ('Java', 'language', 3),
+        ('JavaScript', 'language', 2),
+        ('NumPy', 'language', 3),
+        ('MySQL', 'database', 3),
+        ('PostgreSQL', 'database', 3),
+        ('ELT', 'etl', 3),
+        ('FastAPI', 'framework', 3),
+        ('Power BI', 'bi', 3),
+        ('DAX', 'bi', 2),
+        ('Reporting', 'bi', 3),
+        ('AWS', 'cloud', 2),            # "AWS exposure"
         ('CI/CD', 'devops', 3),
+        ('Docker', 'devops', 3),
+        ('Linux', 'tooling', 3),
+        ('Documentation', 'tooling', 3),
+        ('RAG', 'ml', 3),
+        ('Embeddings', 'ml', 3),
+        ('Prompt Engineering', 'ml', 3),
+        ('Agent Workflows', 'ml', 3),
+        ('scikit-learn', 'ml', 2),
+    ]
+
+    # Where each skill is evidenced: 'professional' (named in an EXPERIENCE
+    # entry), 'project' (in a completed PROJECTS entry); anything else is
+    # 'stated' — listed by the user without saying where it was used. Resume
+    # tailoring must never present a 'project' or 'stated' skill as
+    # professional experience.
+    PROFILE_SKILL_EVIDENCE = {
+        **{name: 'professional' for name in (
+            'SQL', 'T-SQL', 'SQL Server', 'SSIS', 'Python', 'Git', 'Azure DevOps',
+            'ETL', 'Data Pipelines', 'Data Validation', 'Data Quality',
+            'Reconciliation', 'Data Modeling', 'Relational Databases',
+            'LLM Evaluation', 'Dashboarding', 'AI-assisted coding',
+        )},
+        **{name: 'project' for name in (
+            'Flask', 'REST API', 'SQLite', 'pandas', 'LLM', 'Testing', 'Data Analysis',
+        )},
+    }
+
+    # The user has said these are NOT professional experience. Never added to
+    # PROFILE_SKILLS until the user confirms hands-on work; a posting that
+    # requires them shows them as a gap.
+    NOT_CLAIMED_SKILLS = [
+        'Spark', 'PySpark', 'Microsoft Fabric', 'Azure AI Foundry', 'Databricks',
+        'dbt', 'Airflow', 'Kafka', 'Flink', 'Snowflake', 'SAP',
+        'Oracle E-Business Suite', 'JD Edwards', 'PeopleSoft', 'Dynamics',
+        'Healthcare / PHI data', 'Regulated-data compliance',
     ]
 
     # ---- Career families & role tiers (V2 §3) ---------------------------
@@ -890,8 +1186,29 @@ class Config:
     PRIORITY_BAND_LOW = float(os.getenv('PRIORITY_BAND_LOW', '46'))
 
     # ---- Location preferences (editable from the UI; these are seed defaults) --
-    PREFERRED_STATES = ['MA', 'ME', 'CT', 'NJ', 'TX', 'NY', 'PA', 'MD', 'VA', 'DC']
-    ACCEPTABLE_STATES = ['NH', 'RI', 'VT', 'DE', 'NC', 'OH', 'TN', 'MN', 'AZ', 'UT', 'CO', 'IL', 'GA']
+    # Candidate strategy, restated 2026-10-28: nine priority markets are
+    # preferred; home (ME, near Portland) and AR (named 2026-10-27) stay
+    # acceptable. Every other state still scores, just lower: de-emphasised,
+    # never excluded.
+    # AR moved into the preferred list when the user restated it on 2026-11-30.
+    PREFERRED_STATES = ['NC', 'OH', 'MN', 'WI', 'PA', 'IN', 'MO', 'GA', 'MI', 'AR']
+    ACCEPTABLE_STATES = ['ME']
+    # Saturated hub metros, scored below an ordinary non-preferred state
+    # unless the role is remote. State scoring alone treated Austin like
+    # Houston and Manhattan like Rochester. Matched on the location text,
+    # never on the description; (label, pattern).
+    DEPRIORITIZED_METROS = [
+        ('New York City', r'\bnew\s+york\s+city\b|\bnyc\b|\bmanhattan\b|\bbrooklyn\b'
+                          r'|^\s*new\s+york\s*(?:,\s*(?:ny|new\s+york))?\s*(?:,|$)'),
+        ('Boston', r'\bboston\b|\bcambridge,\s*(?:ma|massachusetts)\b'),
+        ('San Francisco', r'\bsan\s+francisco\b|^\s*sf\s*(?:,|$)|\bbay\s+area\b'),
+        ('Seattle', r'\bseattle\b|\bbellevue,\s*(?:wa|washington)\b|\bredmond,\s*(?:wa|washington)\b'),
+        ('Austin', r'\baustin\s*(?:,\s*(?:tx|texas)\b|$)'),
+        ('Dallas', r'\bdallas\b|\bfort\s+worth\b|\bplano,\s*(?:tx|texas)\b|\birving,\s*(?:tx|texas)\b'),
+        ('Chicago', r'\bchicago\b'),
+        ('Los Angeles', r'\blos\s+angeles\b|\bsanta\s+monica\b|\bculver\s+city\b'),
+    ]
+    DEPRIORITIZED_METRO_SCORE = 30.0
     ALLOW_REMOTE_US = os.getenv('ALLOW_REMOTE_US', 'true').lower() == 'true'
     ALLOW_HYBRID = os.getenv('ALLOW_HYBRID', 'true').lower() == 'true'
     ALLOW_RELOCATION = os.getenv('ALLOW_RELOCATION', 'true').lower() == 'true'
@@ -945,6 +1262,23 @@ class Config:
     JOB_EXPIRY_DAYS = MAX_JOB_AGE_DAYS
     VERIFY_STALE_AFTER_HOURS = int(os.getenv('VERIFY_STALE_AFTER_HOURS', '48'))
     VERIFY_TOP_N = int(os.getenv('VERIFY_TOP_N', '25'))
+    # A timeout / connection error / 5xx is retried this many times, with a
+    # linear backoff, before a link is reported unreachable.
+    VERIFY_TRANSIENT_RETRIES = int(os.getenv('VERIFY_TRANSIENT_RETRIES', '1'))
+    VERIFY_RETRY_BACKOFF_SECONDS = float(os.getenv(
+        'VERIFY_RETRY_BACKOFF_SECONDS', '0' if UNDER_TEST else '1.5'))
+    # Links are checked concurrently (bounded); results are written by the
+    # caller's thread so the DB session is never shared.
+    VERIFY_CONCURRENCY = int(os.getenv('VERIFY_CONCURRENCY', '6'))
+    # Apply destinations checked per Today load, in the background, best shortlist
+    # cards first (services/apply_link). The page renders from stored results.
+    APPLY_LINK_CHECK_BUDGET = int(os.getenv('APPLY_LINK_CHECK_BUDGET', '15'))
+    # Link checks run *during* a refresh for jobs the run just stored that the
+    # shortlist would place (best class first), so a qualifying posting can
+    # be on Today, verified, before slow sources finish. Bounded per run; the
+    # post-run verifier picks up the rest and skips fresh checks.
+    VERIFY_INRUN_BUDGET = int(os.getenv('VERIFY_INRUN_BUDGET', '40'))
+    VERIFY_INRUN_GRACE_SECONDS = float(os.getenv('VERIFY_INRUN_GRACE_SECONDS', '20'))
 
     # ---- Daily briefing ------------------------------------------------------
     DAILY_TOP_N = int(os.getenv('DAILY_TOP_N', '10'))
@@ -1009,8 +1343,16 @@ class Config:
     # `foorilla` leads because its public feed is ordered newest-first and only
     # reaches back about nine hours — it is the source most likely to carry a
     # posting nothing else has yet.
+    # Kept out of scheduled and "Refresh jobs now" runs (comma-separated);
+    # still runnable from the manual source picker. For metered APIs whose
+    # call budget has not been decided yet.
+    SCHEDULE_EXCLUDED_SOURCES = [
+        s.strip() for s in os.getenv('SCHEDULE_EXCLUDED_SOURCES', '').split(',')
+        if s.strip()
+    ]
+
     DAILY_SOURCES = [
-        'foorilla', 'github_newgrad', 'ats', 'adzuna', 'jsearch',
+        'foorilla', 'github_newgrad', 'ats', 'freehire', 'adzuna', 'jsearch',
         'remoteok', 'themuse', 'remotive', 'arbeitnow',
     ]
 
@@ -1029,6 +1371,7 @@ class Config:
     ENABLE_JSEARCH = os.getenv('ENABLE_JSEARCH', 'true').lower() == 'true'
     ENABLE_LINKEDIN = os.getenv('ENABLE_LINKEDIN', 'false').lower() == 'true'
     ENABLE_FOORILLA = os.getenv('ENABLE_FOORILLA', 'true').lower() == 'true'
+    ENABLE_FREEHIRE = os.getenv('ENABLE_FREEHIRE', 'true').lower() == 'true'
     # NUWorks uses NUWORKS_ENABLED (defined above) — one switch, not two.
 
     # ---- Foorilla ------------------------------------------------------------
@@ -1036,15 +1379,151 @@ class Config:
     # REST API and the CSV/JSON export both require a paid PRO+ API key, which
     # this project does not have; see scrapers/foorilla_scraper.py.
     #
-    # Page 3 of the public feed is "Sign in to view more", so two pages (100
-    # listings, roughly the last nine hours of intake) is the real ceiling, not
-    # a self-imposed limit. FOORILLA_DETAIL_BUDGET bounds the follow-up fetches
+    # Page 2 of the public feed is now "Continue browsing with PRO" (checked
+    # 2026-12-14; it used to be page 3), so one page of 50 listings is the
+    # real ceiling, not a self-imposed limit. FOORILLA_DETAIL_BUDGET bounds the follow-up fetches
     # that supply `Published:` dates — the only trustworthy posting date the
     # source offers.
-    FOORILLA_MAX_PAGES = int(os.getenv('FOORILLA_MAX_PAGES', '2'))
+    FOORILLA_MAX_PAGES = int(os.getenv('FOORILLA_MAX_PAGES', '1'))
     FOORILLA_DETAIL_BUDGET = int(os.getenv('FOORILLA_DETAIL_BUDGET', '40'))
     FOORILLA_REQUEST_DELAY = float(os.getenv('FOORILLA_REQUEST_DELAY', '1.0'))
     FOORILLA_TIMEOUT = int(os.getenv('FOORILLA_TIMEOUT', '30'))
+
+    # ---- Freehire ------------------------------------------------------------
+    # Keyless public search API (https://freehire.me/docs/api), used as a
+    # discovery source; see scrapers/freehire_scraper.py. The docs mention a
+    # per-minute rate limit without publishing a number, so volume is kept
+    # small: one request per discovery term (seven per scheduled run), one
+    # page each, a pause between them, and bounded retries on 429/5xx only.
+    # There is deliberately no response cache: page views read the database,
+    # and a cache in front of "Refresh jobs now" would make it a refresh that
+    # does not fetch (AGENTS.md #31).
+    FREEHIRE_BASE_URL = os.getenv('FREEHIRE_BASE_URL', 'https://freehire.me/api/v1')
+    FREEHIRE_TIMEOUT = float(os.getenv('FREEHIRE_TIMEOUT', '20'))
+    FREEHIRE_MAX_RETRIES = int(os.getenv('FREEHIRE_MAX_RETRIES', '2'))
+    FREEHIRE_BACKOFF_SECONDS = float(os.getenv('FREEHIRE_BACKOFF_SECONDS', '2'))
+    FREEHIRE_MAX_BACKOFF_SECONDS = float(os.getenv('FREEHIRE_MAX_BACKOFF_SECONDS', '30'))
+    FREEHIRE_REQUEST_DELAY = float(os.getenv('FREEHIRE_REQUEST_DELAY', '1.0'))
+    FREEHIRE_PAGE_SIZE = int(os.getenv('FREEHIRE_PAGE_SIZE', '50'))
+    FREEHIRE_MAX_QUERIES = int(os.getenv('FREEHIRE_MAX_QUERIES', '8'))
+    # A discovery run fetches every API source concurrently. A source still
+    # running this long after the run started is reported `failed` (timed
+    # out); what it returned before then is kept, and no other source waits.
+    SOURCE_FETCH_DEADLINE_SECONDS = float(os.getenv('SOURCE_FETCH_DEADLINE_SECONDS', '900'))
+
+    # --- Actionable shortlist (services/shortlist.py) ----------------------
+    # User brief, 2026-11-25. The shortlist is a read model: it orders the
+    # screened pool with these weights and never writes a score, band or
+    # verdict back. The five components, in the user's own split.
+    SHORTLIST_WEIGHTS = {
+        'duties': 0.40,         # role duties and skills
+        'timing': 0.25,         # graduation / start-date fit and seniority
+        'authorization': 0.20,  # work-authorization evidence
+        'freshness': 0.10,      # posting freshness and application status
+        'preference': 0.05,     # location and industry preferences
+    }
+    SHORTLIST_SIZE = int(os.getenv('SHORTLIST_SIZE', '10'))
+    # Search the last 24 hours first, then widen to 72 hours and 7 days.
+    SHORTLIST_WINDOWS_HOURS = (24, 72, 168)
+    SHORTLIST_MIN_SCORE = float(os.getenv('SHORTLIST_MIN_SCORE', '55'))
+    SHORTLIST_STRONG_SCORE = float(os.getenv('SHORTLIST_STRONG_SCORE', '70'))
+    # "New find" = first seen by us within this many hours.
+    SHORTLIST_NEW_FIND_HOURS = int(os.getenv('SHORTLIST_NEW_FIND_HOURS', '72'))
+    # Older postings with an explicit 2027 graduation/start window stay
+    # visible in their own section for this long after we first saw them.
+    SHORTLIST_COHORT_LOOKBACK_DAYS = int(os.getenv('SHORTLIST_COHORT_LOOKBACK_DAYS', '120'))
+    # Title priority groups. A and B are target titles; C titles qualify only
+    # when the posting's duties show substantial SQL / Python / pipeline /
+    # reporting work (SHORTLIST_DUTY_MIN distinct duty signals).
+    # Restated by the user 2026-11-30: A is the priority list (Data Engineer,
+    # Analytics Engineer, Data Quality Engineer, BI Engineer, Database
+    # Engineer, Data Analyst); B is the adjacent data lane; C (software,
+    # backend, AI) qualifies only with substantial data / AI-infrastructure /
+    # platform duties (SHORTLIST_DUTY_MIN_C signals).
+    SHORTLIST_TITLE_GROUPS = {
+        'A': ['data engineer', 'analytics engineer', 'data quality engineer', 'bi engineer',
+              'business intelligence engineer', 'database engineer', 'data analyst',
+              'etl developer', 'etl engineer', 'data integration engineer',
+              'data integration developer', 'data warehouse developer',
+              'data warehouse engineer', 'data platform engineer'],
+        'B': ['ai data engineer', 'bi developer', 'business intelligence developer',
+              'power bi developer', 'data warehouse analyst', 'reporting analyst',
+              'data quality analyst', 'data validation analyst', 'sql developer',
+              'database developer', 'database administrator', 'dba',
+              'business intelligence analyst', 'bi analyst', 'analytics analyst'],
+        'C': ['software engineer', 'software developer', 'backend engineer',
+              'back end engineer', 'back-end engineer', 'backend developer',
+              'ai engineer', 'ml engineer', 'machine learning engineer',
+              'platform engineer', 'infrastructure engineer',
+              'research data analyst', 'research programmer', 'research analyst',
+              'game analytics', 'telemetry analyst', 'systems analyst',
+              'business systems analyst', 'reporting specialist'],
+    }
+    SHORTLIST_DUTY_SIGNALS = [
+        'sql', 't-sql', 'sql server', 'python', 'etl', 'elt', 'ssis', 'data pipeline',
+        'data pipelines', 'data warehouse', 'data warehousing', 'data model', 'data modeling',
+        'stored procedure', 'power bi', 'dax', 'reporting', 'dashboard',
+        'data quality', 'data validation', 'relational database', 'fastapi',
+        'data platform', 'data infrastructure', 'ai infrastructure', 'ml infrastructure',
+        'ml platform', 'platform engineering', 'rest api', 'rest apis', 'backend api',
+        'backend apis', 'airflow', 'spark', 'kafka', 'feature store', 'vector database',
+    ]
+    SHORTLIST_DUTY_MIN = int(os.getenv('SHORTLIST_DUTY_MIN', '2'))
+    SHORTLIST_DUTY_MIN_C = int(os.getenv('SHORTLIST_DUTY_MIN_C', '3'))
+    # The skills the user matches on (2026-11-30), with the wording postings
+    # use for each. "Why it matched" names the ones a posting asks for.
+    SHORTLIST_CORE_SKILLS = {
+        'Python': ['python'],
+        'SQL / T-SQL': ['sql', 't-sql', 'tsql'],
+        'SQL Server': ['sql server', 'mssql', 'ms sql'],
+        'SSIS / ETL': ['ssis', 'etl', 'elt', 'data pipeline', 'data pipelines'],
+        'Data validation': ['data validation', 'data quality', 'data integrity'],
+        'Relational modeling': ['data modeling', 'data model', 'relational database',
+                                'relational modeling', 'dimensional modeling', 'schema design'],
+        'Power BI': ['power bi', 'powerbi', 'dax'],
+        'Backend APIs': ['rest api', 'rest apis', 'restful', 'fastapi', 'flask', 'backend api',
+                         'backend apis', 'api development'],
+    }
+    # An early-career lead needs this many core skills (or a match-skills
+    # score of 70) and no stated requirement above SHORTLIST_EARLY_MAX_YEARS.
+    SHORTLIST_STRONG_SKILLS = int(os.getenv('SHORTLIST_STRONG_SKILLS', '3'))
+    SHORTLIST_EARLY_MAX_YEARS = float(os.getenv('SHORTLIST_EARLY_MAX_YEARS', '2'))
+    # How many material changes are kept per job (services/changes).
+    JOB_CHANGE_HISTORY_LIMIT = int(os.getenv('JOB_CHANGE_HISTORY_LIMIT', '20'))
+    # Early-career evidence in a title or posting.
+    SHORTLIST_EARLY_CAREER_SIGNALS = [
+        'new grad', 'new graduate', 'new college grad', 'new college graduate',
+        'university graduate', 'university grad', 'recent graduate', 'early career',
+        'entry level', 'entry-level', 'associate', 'junior', 'graduate development',
+        'rotational program', 'rotation program', 'engineer i', 'analyst i',
+        'developer i', '0-2 years', '0 - 2 years', '2027',
+    ]
+    # A small location preference, restated 2026-11-30: NC, OH, MN, WI, PA,
+    # IN, MO, GA, MI and AR when fit is similar. U.S. remote ranks just below
+    # them; anything else in the US is neutral, never penalised or hidden.
+    SHORTLIST_PREFERRED_LOCATIONS = [
+        r',\s*(?:nc|oh|mn|wi|pa|in|mo|ga|mi|ar)\b',
+        r'\b(?:north carolina|ohio|minnesota|wisconsin|pennsylvania|indiana|missouri|'
+        r'georgia|michigan|arkansas)\b',
+        r'\bcharlotte\b', r'\braleigh\b', r'\bdurham\b', r'\bchapel hill\b', r'\bcary,\s*nc\b',
+        r'\bdetroit\b', r'\bann arbor\b', r'\bdearborn\b', r'\bcolumbus,\s*oh', r'\bcincinnati\b',
+        r'\bcleveland\b', r'\bminneapolis\b', r'\bst\.?\s*paul\b', r'\bmilwaukee\b',
+        r'\bmadison,\s*wi', r'\bpittsburgh\b', r'\bindianapolis\b', r'\bst\.?\s*louis\b',
+        r'\bkansas city\b', r'\batlanta\b', r'\bbentonville\b', r'\blittle rock\b',
+    ]
+    # Interest industries (a minor signal). Gaming and automotive have no
+    # industry code, so they are matched on the employer / posting text.
+    SHORTLIST_INTEREST_INDUSTRIES = ['FINANCE', 'INSURANCE', 'HEALTHCARE',
+                                     'HEALTHCARE_TECHNOLOGY', 'RETAIL', 'TECHNOLOGY']
+    SHORTLIST_INTEREST_KEYWORDS = ['video game', 'video games', 'game studio', 'gaming',
+                                   'automotive', 'electric vehicle', 'vehicle manufacturer']
+    # Request bound on when Freehire first recorded a listing. Never a
+    # posting date; matches SCRAPE_MAX_AGE_DAYS by default.
+    FREEHIRE_OPEN_WITHIN_DAYS = int(os.getenv('FREEHIRE_OPEN_WITHIN_DAYS', '14'))
+    # Freehire also relays other job boards (Adzuna, Himalayas, WhatJobs...),
+    # whose links are not employer application URLs. Off by default.
+    FREEHIRE_INCLUDE_AGGREGATOR_COPIES = os.getenv(
+        'FREEHIRE_INCLUDE_AGGREGATOR_COPIES', 'false').lower() == 'true'
 
     # Per-source metadata. `requires` lists Config attributes that must be
     # non-empty for the source to run; `enable_flag` is the on/off switch.
@@ -1068,6 +1547,12 @@ class Config:
         'themuse': {
             'label': 'The Muse',
             'kind': 'api', 'enable_flag': 'ENABLE_THEMUSE', 'requires': [],
+            # Checked 2026-12-14: every /api/public/* path 404s and the
+            # developer docs redirect to /about. The 403s the runs recorded
+            # were Cloudflare's bot challenge in front of that 404. Remove
+            # this once the API answers again.
+            'unavailable': 'Public API retired by The Muse (/api/public/jobs '
+                           'returns 404; developer docs removed)',
         },
         'remotive': {
             'label': 'Remotive',
@@ -1099,8 +1584,16 @@ class Config:
             'signup_url': 'https://foorilla.com/api/',
             # Anonymous access never shows the employer name and stops after
             # 100 listings. Recorded here so the Sources page can say so.
-            'notes': 'Anonymous access: employer name redacted, 2 pages max. '
+            'notes': 'Anonymous access: employer name redacted, 1 page (50 listings) max. '
                      'The API and bulk export need a paid PRO+ key.',
+        },
+        'freehire': {
+            'label': 'Freehire (open job index)',
+            'kind': 'api', 'enable_flag': 'ENABLE_FREEHIRE', 'requires': [],
+            'signup_url': 'https://freehire.me/docs/api',
+            'notes': 'Keyless public API, used for discovery only. Search '
+                     'returns a description preview; the full text and the '
+                     'apply-link check come from the employer ATS.',
         },
         'nuworks': {
             'label': 'NUWorks',
@@ -1118,6 +1611,26 @@ class Config:
     # server-side `search` param, so one keyword-less call returns a genuinely
     # narrower result set rather than the same data.
     FULL_FEED_SOURCES = ['remoteok', 'arbeitnow', 'themuse']
+
+    # Substrings of an application URL that mark it as a job-board or relay
+    # page rather than the employer's own application. Such a link can be
+    # live and still not be where you apply, so services/eligibility holds
+    # the job at REVIEW and Apply stays disabled.
+    RELAY_APPLY_URL_MARKERS = (
+        'foorilla.com', 'adzuna.', 'remoteok.com', 'themuse.com',
+        'remotive.com', 'arbeitnow.', 'linkedin.com/jobs', 'indeed.com',
+        '/jobgether/', 'jobgether.com',
+        # Seen as apply hosts in the stored pool (2026-11-25): job boards
+        # (Arbeitnow also serves .ch / .co.uk) and a recruiting agency's ATS.
+        'dice.com', 'builtin.com', 'startup.jobs', 'ziprecruiter.com',
+        'glassdoor.com', 'app.loxo.co',
+        # Freehire's own redirect, stored when its API gives no employer URL.
+        'freehire.me/api/v1/go/',
+    )
+    # Links the checker never fetches: a relay's click-through redirect
+    # counts as an application on the relay's side, and its answer would be
+    # about the relay, not the employer's posting.
+    UNCHECKED_LINK_PATTERNS = (r'^https://freehire\.me/api/v1/go/',)
 
     # Wall-clock budget per source, so one slow board cannot stall a whole run.
     SOURCE_TIME_BUDGET_SECONDS = int(os.getenv('SOURCE_TIME_BUDGET_SECONDS', '180'))
@@ -1166,13 +1679,33 @@ class Config:
     # Each entry: (pattern, reason). A match sets status RED and stores the
     # matched sentence as evidence. Never inferred from the employer name.
     AUTH_BLOCKING_PATTERNS = [
-        (r'must be a u\.?s\.? citizen', 'US citizenship required'),
-        (r'u\.?s\.? citizen(?:s|ship)?\s+(?:only|is required|required)', 'US citizenship required'),
+        # Structured fields: "Sponsorship Available: No" (UAMS, stored
+        # 2026-10-09), "Visa Sponsorship: No". A plain statement, not an
+        # unclear one — it used to fall through to the YELLOW `sponsorship`
+        # catch-all.
+        (r'\bsponsorship(?:\s+(?:available|offered|provided|possible))?\s*[:?\-\u2013]\s*(?:no|none)\b',
+         'Employer states sponsorship is not available'),
+        # The article is optional: "CANDIDATE MUST BE US Citizen" (Highmark,
+        # stored 2026-10-14) slipped past `must be a u.s. citizen`. The
+        # lookahead keeps "must be a U.S. citizen or authorized to work" out:
+        # that sentence admits non-citizens, so it is an unclear statement
+        # (AUTH_UNCLEAR_PATTERNS), never a requirement.
+        (r'\bmust\s+be\s+(?:an?\s+)?(?:u\.?s\.?|united\s+states)\s+citizens?\b'
+         r'(?!\s*,?\s*(?:or|and/or)\s+(?:be\s+)?(?:otherwise\s+)?(?:legally\s+)?'
+         r'(?:authorized|eligible|able|permitted|have|has|possess|hold)\b)',
+         'US citizenship required'),
+        # "U.S. Citizenship status is required" (Sierra Nevada Corp.) — the
+        # optional "status" is the only difference from the plain form.
+        (r'u\.?s\.? citizen(?:s|ship)?\s+(?:status\s+)?(?:only|is required|required)', 'US citizenship required'),
         (r'united states citizen(?:s|ship)?\s+(?:only|required)', 'US citizenship required'),
         (r'(?:active\s+)?security clearance\s+(?:is\s+)?required', 'Security clearance required'),
         (r'active\s+(?:ts|top secret|secret)\s+clearance', 'Security clearance required'),
+        (r'(?:needs?|requires?)\s+an?\s+active\s+(?:u\.?s\.?\s+)?(?:government\s+)?security clearance',
+         'Security clearance required'),
         (r'(?:ts|top secret)\s*[/\\]\s*(?:sci|ssbi)', 'Security clearance required'),
-        (r'ability to obtain (?:a )?security clearance', 'Security clearance required'),
+        # Also "...obtain and maintain a Secret U.S. Security Clearance".
+        (r'ability to obtain (?:and maintain )?(?:an? )?(?:(?:secret|top secret|ts)\s+)?'
+         r'(?:u\.?s\.?\s+)?(?:government\s+)?security clearance', 'Security clearance required'),
         (r'(?:we (?:are )?(?:do|will) not|cannot|unable to)\s+(?:be able to\s+)?sponsor', 'Employer states it will not sponsor'),
         (r'\b(?:do|does|will|can|could)\s*(?:not|n\'t)\s+sponsor\b', 'Employer states it will not sponsor'),
         (r'\b(?:do|does|will|can|could)\s*(?:not|n\'t)\s+(?:be able to\s+)?'
@@ -1180,29 +1713,94 @@ class Config:
          r'(?:sponsorship|visa|immigration)', 'Employer states it will not sponsor'),
         (r'\b(?:is|are)\s+not\s+(?:currently\s+)?(?:providing|offering|sponsoring)'
          r'\b[^.]{0,60}(?:sponsorship|visa|immigration)', 'Employer states it will not sponsor'),
+        # A qualifier may sit before "sponsorship": "unable to provide visa
+        # sponsorship" (AssetMark, Pima County, stored 2026-10-14) fell through
+        # to the YELLOW `sponsorship` catch-all.
         (r'\b(?:unable|not able|not willing|unwilling)\s+to\s+'
-         r'(?:sponsor|provide sponsorship|offer sponsorship)', 'Employer states it will not sponsor'),
-        (r'(?:visa\s+|immigration[\s-]related\s+)?sponsorship\s+(?:is\s+|will\s+)?'
+         r'(?:sponsor|(?:provide|offer)\s+(?:(?:visa|h-?1b|immigration|employment|work)\s+)?sponsorship)',
+         'Employer states it will not sponsor'),
+        # An optional aside, in parentheses -- "Sponsorship (including H-1B,
+        # OPT/CPT, EAD) is not available" (LabCorp) -- or between commas --
+        # "visa sponsorship, including future sponsorship for OPT holders, is
+        # not available" (Global Payments, stored 2026-10-09).
+        (r'(?:visa\s+|immigration[\s-]related\s+)?sponsorship'
+         r'(?:\s+\([^)]{0,100}\)|\s*,[^,.;()]{0,100},)?\s+(?:is\s+|will\s+)?'
          r'not\s+(?:be\s+)?(?:available|offered|provided|possible|supported)',
          'No sponsorship available'),
         (r'no\s+(?:visa\s+|immigration\s+)?sponsorship\s+(?:is\s+)?'
          r'(?:available|provided|offered)', 'No sponsorship available'),
         (r'\bnot\s+eligible\s+for\b[^.]{0,50}(?:sponsorship|visa)',
          'Role stated as not eligible for sponsorship'),
+        # "Not eligible for immigration/work authorization support now or in
+        # the future" (Tyson Foods, 2026-10-28) names neither "sponsorship"
+        # nor "visa", so it fell through to the YELLOW "work authorization"
+        # catch-all.
+        (r'\bnot\s+eligible\s+for\b[^.]{0,30}(?:immigration|work\s+authori[sz]ation)'
+         r'[^.]{0,30}\bsupport\b',
+         'Role stated as not eligible for immigration support'),
+        # "We are unable to consider applicants who require visa sponsorship
+        # or OPT extensions at any point" (University of Maine System).
+        (r'\b(?:unable\s+to|cannot|can\s*not|will\s+not|do\s+not|not\s+able\s+to)\s+consider\s+'
+         r'(?:applicants|candidates|individuals)\s+who\s+(?:will\s+|currently\s+|now\s+)?'
+         r'(?:require|need)\b[^.]{0,40}?(?:sponsorship|visa|immigration)',
+         'Employer will not consider candidates who need sponsorship'),
+        # "Please do not apply for this role if at any time (now or in the
+        # future) you will need immigration support (i.e., H-1B, TN, STEM OPT
+        # Training Plans)" (CSAA Insurance).
+        (r'\bdo\s+not\s+apply\b[^.]{0,100}?\b(?:need|require)s?\s+'
+         r'(?:visa\s+|immigration\s+|employment\s+)?(?:support|sponsorship)',
+         'Employer asks candidates who need sponsorship not to apply'),
         # In posting language "no sponsorship required/needed" is addressed at the
         # candidate: you must already be authorized without employer sponsorship.
         (r'\bno\s+(?:visa\s+)?sponsorship\s+(?:is\s+)?(?:required|needed)',
          'Requires authorization without sponsorship'),
-        (r'\bno\s+(?:visa\s+)?sponsorship\b', 'No sponsorship available'),
+        (r'\bno\s+(?:visa\s+)?sponsorship(?:\s+(?:now\s+)?or\s+(?:in\s+the\s+)?future)?\b', 'No sponsorship available'),
         (r'\bwithout\s+sponsorship\b', 'Requires authorization without sponsorship'),
+        # "...live and work in the country ... without visa support or
+        # sponsorship" (Cisco, 2026-10-28).
+        (r'\bwithout\s+(?:visa\s+|immigration\s+)?support\s+or\s+sponsorship\b',
+         'Requires authorization without sponsorship'),
         (r'without\s+(?:the need for\s+)?(?:current or future\s+)?(?:visa\s+)?sponsorship', 'Requires authorization without sponsorship'),
+        # "authorized to work without requiring sponsorship now or in the future"
+        (r'without\s+(?:requiring|needing|the\s+need\s+(?:for|of))\s+(?:(?:current|now)\s+or\s+'
+         r'(?:in\s+the\s+)?future\s+)?(?:visa\s+|employer\s+|immigration\s+)?sponsorship',
+         'Requires authorization without sponsorship'),
+        # The scope can sit between "need" and "for": "without need now or in
+        # the future for sponsorship for employment-based visa status"
+        # (University of Tennessee, 2026-10-20).
+        (r'\bwithout\s+(?:the\s+|any\s+)?need\b[^.]{0,40}?\bfor\s+(?:[\w-]+\s+){0,2}?sponsorship',
+         'Requires authorization without sponsorship'),
+        # "We are unable to support current or future work authorization."
+        # The subject is required: "applicants who do not provide work
+        # authorization documents" is about the applicant, not a refusal.
+        (r'\b(?:we|the\s+company|the\s+employer|this\s+(?:role|position))\s+(?:(?:do|does|will|can|could|are)\s*'
+         r'(?:not|n\'t)|cannot|(?:are\s+|is\s+)?unable\s+to)\s+(?:be\s+able\s+to\s+)?(?:provide|offer|support|sponsor)\b'
+         r'[^.]{0,60}?(?:work|employment)\s+authori[sz]ation',
+         'Employer will not support current or future work authorization'),
         (r'do(?:es)? not (?:now or in the future )?require sponsorship', 'Requires authorization without sponsorship'),
         (r'(?:must|do|does|will|can)\s?not\s+(?:now or in the future\s+)?require\b[^.]{0,60}sponsorship', 'Requires authorization without sponsorship'),
         (r'not require sponsorship (?:now or in the future|to work)', 'Requires authorization without sponsorship'),
         (r'permanent resident(?:s)?\s+(?:or|and)\s+citizen(?:s)?\s+only', 'Citizen/PR only'),
         (r'green card holder(?:s)?\s+(?:or|and)\s+(?:u\.?s\.? )?citizen(?:s)?\s+only', 'Citizen/PR only'),
-        (r'itar', 'ITAR / export-control restriction'),
+        # Word-bounded: a bare `itar` matched "mil*itar*y", so every EEO
+        # statement mentioning "protected veteran and military status" read as
+        # an export-control restriction (AGENTS.md #17, same bug class).
+        (r'\bitar\b', 'ITAR / export-control restriction'),
         (r'(?:must be a )?(?:u\.?s\.? )?person(?:s)? as defined by (?:itar|export)', 'ITAR / export-control restriction'),
+        # A requirement, not an unclear mention: OPT is time-limited
+        # authorization, so "unrestricted" excludes it unless the employer
+        # says otherwise. It used to sit in AUTH_UNCLEAR_PATTERNS *after* the
+        # generic "work authorization" rule, which always matched first, so
+        # Medtronic's "Roles below the Principal level require candidates to
+        # possess unrestricted U.S. work authorization at the time of hire and
+        # for the duration of employment" read as "mentioned without detail"
+        # (2026-11-30). A soft refusal: REVIEW, a restricted lead, or -- scoped
+        # to the duration of employment (AUTH_DURATION_SCOPE_PATTERN) -- a
+        # quoted shortlist conflict.
+        (r'\bunrestricted\s+(?:(?:u\.?s\.?|united\s+states)\s+)?(?:work|employment)\s+'
+         r'(?:authori[sz]ation|eligibility)'
+         r'|\bauthori[sz]ed\s+to\s+work\b[^.]{0,60}?\bwithout\s+(?:any\s+)?restrictions?\b',
+         'Requires unrestricted US work authorization'),
     ]
 
     # A match sets status GREEN with the matched sentence as evidence.
@@ -1210,19 +1808,71 @@ class Config:
         (r'(?:will|can|do)\s+sponsor', 'Employer states it sponsors'),
         (r'(?:visa|h-?1b|h1-?b)\s+sponsorship\s+(?:is\s+)?(?:available|offered|provided)', 'Sponsorship available'),
         (r'sponsor(?:ship)?\s+(?:for\s+)?(?:eligible\s+)?(?:candidates|applicants|employees)', 'Sponsorship offered'),
-        (r'open to (?:candidates on\s+)?(?:f-?1|opt|stem opt|cpt)', 'Open to OPT/F-1'),
-        (r'(?:e-?verify|e verify)\s+(?:employer|participant)', 'E-Verify employer (supports STEM OPT)'),
+        (r'open to (?:candidates on\s+)?(?:f-?1|opt|stem opt|cpt)\b', 'Open to OPT/F-1'),
+        (r'\bsponsorship(?:\s+(?:available|offered|provided))?\s*[:?\-\u2013]\s*yes\b',
+         'Employer states sponsorship is available'),
         (r'we\s+(?:provide|offer)\s+(?:visa\s+)?sponsorship', 'Sponsorship offered'),
-        (r'cap[\s-]?exempt', 'H-1B cap-exempt employer'),
+        # "Visa Sponsorships (100% paid by the company) i.e., New H-1B, H-1B
+        # Transfer, O-1, and Green Card" in a benefits list (KISS). Read as
+        # "Sponsorship mentioned without a clear position" before.
+        (r'\bvisa\s+sponsorships?\b(?:[^.]|\b(?:i\.e|e\.g)\.){0,80}?\b(?:new\s+)?h-?1b\b',
+         'Posting lists visa sponsorship (H-1B) among its benefits'),
     ]
 
     # Phrases that indicate authorization is discussed but the outcome is unclear.
     AUTH_UNCLEAR_PATTERNS = [
+        # An employer characteristic, not a statement that this role
+        # sponsors (it used to read as GREEN).
+        (r'cap[\s-]?exempt', 'H-1B cap-exempt employer stated; sponsorship for this role not stated'),
         (r'must be (?:legally )?authorized to work', 'Requires work authorization; sponsorship not addressed'),
+        # The counterpart of the citizenship lookahead in AUTH_BLOCKING_PATTERNS:
+        # "must be a U.S. citizen or authorized to work" admits non-citizens.
+        (r'(?:u\.?s\.?|united\s+states)\s+citizens?\s*,?\s*(?:or|and/or)\s+(?:be\s+)?(?:otherwise\s+)?'
+         r'(?:legally\s+)?(?:authorized|eligible|permitted)',
+         'Citizenship or other work authorization accepted; sponsorship not addressed'),
         (r'work authorization', 'Work authorization mentioned without detail'),
         (r'sponsorship', 'Sponsorship mentioned without a clear position'),
         (r'visa status', 'Visa status mentioned without detail'),
+        # LSEG, stored 2026-10-09: "Ideal candidates will have the rights to
+        # work in the US without restrictions". Stated, but as a preference,
+        # so YELLOW with an accurate reason instead of "not mentioned".
+        (r'rights? to work in the (?:u\.?s\.?|united states)[^.]{0,40}?without restrictions?',
+         'Asks for unrestricted US work authorization; sponsorship not addressed'),
     ]
+
+    # Which AUTH_BLOCKING_PATTERNS rule the candidate out on their own. The
+    # rest — "we do not sponsor", "Sponsorship Available: No", "no
+    # sponsorship required" — refuse sponsorship without saying how OPT is
+    # treated, and post-completion OPT needs no employer sponsorship, so
+    # services/sponsorship reports them as YELLOW (manual review), not RED.
+    # User rule, 2026-10-27.
+    AUTH_HARD_BLOCK_REASONS = frozenset({
+        'US citizenship required',
+        'Security clearance required',
+        'Citizen/PR only',
+        'ITAR / export-control restriction',
+    })
+    # A refusal scoped to the future ("now or in the future", "current or
+    # future", "future sponsorship") is also hard: the candidate's profile
+    # (WORK_AUTHORIZATION.needs_future_sponsorship) answers that question
+    # "yes", so the requirement itself excludes them once OPT ends.
+    AUTH_FUTURE_SCOPE_PATTERN = (
+        r'\b(?:now|current(?:ly)?|today)\s+or\s+(?:in\s+the\s+|at\s+any\s+(?:point|time)\s+in\s+the\s+)?future\b'
+        r'|\bfuture\s+(?:visa\s+|immigration\s+|employment\s+|work\s+)?sponsorship\b'
+        r'|\bat\s+any\s+(?:point|time)\s+in\s+the\s+future\b'
+        # "...who require visa sponsorship or OPT extensions at any point"
+        # (University of Maine System): ever, so the future is included.
+        r'|\b(?:require|need)s?\b[^.]{0,60}\bat\s+any\s+(?:point|time)\b'
+    )
+    # Unrestricted authorization "at the time of hire and for the duration of
+    # employment" (Medtronic) rules out an OPT start for the whole job. It
+    # stays a soft refusal here -- a hard block would hide the row -- and the
+    # shortlist shows it as a quoted conflict (`unrestricted_authorization`),
+    # never on the main list.
+    AUTH_DURATION_SCOPE_PATTERN = (
+        r'\bfor\s+the\s+(?:entire\s+|full\s+|whole\s+)?duration\s+of\s+'
+        r'(?:your\s+|their\s+|the\s+)?employment\b'
+    )
 
     # ---- Responsibility taxonomy (drives the responsibilities dimension) ------
     # Each bucket maps to phrases found in job descriptions that the candidate
@@ -1305,6 +1955,9 @@ class Config:
         'github_newgrad': 0.9, 'github_intern': 0.9,
         'themuse': 0.8, 'remotive': 0.75, 'remoteok': 0.75, 'arbeitnow': 0.7,
         'adzuna': 0.65, 'jsearch': 0.6,
+        # Same as the unknown-source default: Freehire is a relay, and adding
+        # it must not lift quality above what any unlisted source gets.
+        'freehire': 0.6,
         'linkedin': 0.5, 'nuworks': 0.5,
     }
     MIN_QUALITY_FOR_RANKING = float(os.getenv('MIN_QUALITY_FOR_RANKING', '40'))

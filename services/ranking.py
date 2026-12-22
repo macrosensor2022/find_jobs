@@ -93,11 +93,41 @@ def score_job(job, profile_skills=None, watchlist=None, weights=None,
     # "Remote - Spain" used to score 92 on location under the label
     # "Remote (US)" and land in APPLY NOW; the user is on OPT, so that was
     # advice they could not act on.
+    #
+    # The third is a relayed preview (Freehire): roughly the first thousand
+    # characters of the posting, enough to clear the "usable description"
+    # bar but not to have read the whole requirements list — a "5+ years"
+    # line past the cut-off would go unseen. Until enrichment has read the
+    # employer's own posting, the band is held at REVIEW exactly like any
+    # other provisional posting. Only the band; the numeric score, the blend
+    # and every threshold are untouched.
+    from services.enrichment import is_relayed_preview
+    preview_only = is_relayed_preview(job)
     us_eligible = (match.get('location') or {}).get('us_eligible')
     recommendation = recommendation_for(
-        priority, confident=priority_detail['confident'],
+        priority,
+        confident=False if preview_only else priority_detail['confident'],
         us_eligible=us_eligible,
     )
+    if preview_only and recommendation['action'] != recommendation_for(
+            priority, confident=priority_detail['confident'],
+            us_eligible=us_eligible)['action']:
+        recommendation['reason'] = (
+            'Only a preview of this posting has been read so far; the full '
+            "text comes from the employer's own site — review before applying"
+        )
+    # The eligibility gate: hard failures override every band, unknowns hold
+    # a positive band at REVIEW. It also decides whether Apply is offered
+    # (Job.to_dict), so it is persisted with the priority breakdown.
+    from services.eligibility import evaluate as evaluate_eligibility
+    from services.posting_facts import extract as extract_facts
+    from services.priority import gate_recommendation
+    facts = extract_facts(_get('title'), _get('description'), _get('location'),
+                          (match.get('location') or {}).get('remote_type'))
+    eligibility = evaluate_eligibility(job, match, preview_only=preview_only, facts=facts)
+    recommendation = gate_recommendation(recommendation, eligibility)
+    priority_detail['eligibility'] = eligibility
+    priority_detail['preview_only'] = preview_only
     priority_detail['us_eligible'] = us_eligible
     priority_detail['band_clamped'] = (
         recommendation['action'] != recommendation_for(priority)['action']
@@ -153,6 +183,8 @@ def score_job(job, profile_skills=None, watchlist=None, weights=None,
         'hidden_role': hidden_role,
         'discovery': discovery,
         'priority_detail': priority_detail,
+        'eligibility': eligibility,
+        'posting_facts': facts,
         'scored_at': (now or datetime.now(timezone.utc)),
     }
 
@@ -197,6 +229,8 @@ def apply_to_model(job_model, result):
     job_model.freshness_bucket = freshness['bucket']
     job_model.freshness_hours = freshness['hours']
     job_model.scored_at = result['scored_at']
+    if result.get('posting_facts') is not None:
+        job_model.posting_facts = json.dumps(result['posting_facts'])
 
     # Flags that let the "only realistic applications" filter run in SQL
     # instead of loading and re-scoring every row.

@@ -49,6 +49,28 @@ def missing_credentials(source):
     return missing
 
 
+def quota_status(source):
+    """services.api_quota's verdict for a metered source, else None.
+
+    "Not configured" is decidable from config alone; usage needs the store,
+    so outside an app context only that half is reported (the request-time
+    gate still refuses anything over the limit).
+    """
+    from services import api_quota
+    if not api_quota.is_metered(source):
+        return None
+    try:
+        return api_quota.status(source)
+    except Exception:
+        missing = api_quota.missing_limits(source)
+        if missing:
+            return {'state': api_quota.STATE_NOT_CONFIGURED, 'missing': missing,
+                    'reason': 'Quota not configured: set ' + ', '.join(missing)
+                              + ' in .env and restart (no requests are sent until then)',
+                    'summary': None}
+        return None
+
+
 def source_status(source):
     """Resolve whether a source may run.
 
@@ -65,6 +87,16 @@ def source_status(source):
             'signup_url': None, 'registered': False,
         }
 
+    # A provider that has withdrawn its endpoint cannot run whatever the
+    # switch says; reporting it as failed every cycle would bury real failures.
+    if meta.get('unavailable'):
+        return {
+            'source': source, 'label': meta.get('label'), 'enabled': False,
+            'reason': meta['unavailable'], 'missing': [],
+            'kind': meta.get('kind'), 'signup_url': meta.get('signup_url'),
+            'registered': True,
+        }
+
     flag = meta.get('enable_flag')
     if flag and not getattr(Config, flag, True):
         return {
@@ -78,16 +110,27 @@ def source_status(source):
     if missing:
         return {
             'source': source, 'label': meta.get('label'), 'enabled': False,
-            'reason': 'API credentials not configured '
-                      f'({", ".join(missing)} missing from .env)',
+            'reason': 'Optional API credentials not configured: add '
+                      f'{", ".join(missing)} to .env and restart the app',
             'missing': missing, 'kind': meta.get('kind'),
             'signup_url': meta.get('signup_url'), 'registered': True,
+        }
+
+    quota = quota_status(source)
+    if quota and quota['state'] != 'ok':
+        return {
+            'source': source, 'label': meta.get('label'), 'enabled': False,
+            'reason': quota['reason'], 'missing': [], 'kind': meta.get('kind'),
+            'signup_url': meta.get('signup_url'), 'registered': True,
+            'quota_state': quota['state'], 'quota_summary': quota.get('summary'),
         }
 
     return {
         'source': source, 'label': meta.get('label'), 'enabled': True,
         'reason': None, 'missing': [], 'kind': meta.get('kind'),
         'signup_url': meta.get('signup_url'), 'registered': True,
+        'quota_state': quota['state'] if quota else None,
+        'quota_summary': quota.get('summary') if quota else None,
     }
 
 

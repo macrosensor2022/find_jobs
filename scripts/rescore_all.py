@@ -48,6 +48,7 @@ def main():
                 Job.application_priority_score.is_(None),
                 Job.golden_opportunity_score.is_(None),
                 Job.industry.is_(None),
+                Job.posting_facts.is_(None),
             ))
         query = query.order_by(Job.id)
         if args.limit:

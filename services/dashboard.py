@@ -69,6 +69,33 @@ SECTION_META = {
 #: How many jobs each section returns by default.
 SECTION_LIMIT = 12
 
+#: Scoring breakdowns no Today card reads. The job detail modal fetches its
+#: own copy from /api/jobs/<id>, which keeps every one of them. At 36 cards
+#: these were ~220 KB of a ~470 KB response, and responses past ~384 KB were
+#: being cut off on this machine's loopback (connection reset after a ~19 s
+#: stall, reproduced against a plain http.server too).
+CARD_OMITTED_FIELDS = (
+    'priority_breakdown', 'hidden_role_breakdown', 'readiness_breakdown',
+    'opportunity_breakdown', 'match_breakdown', 'competition_breakdown',
+    'skill_gap_matrix',
+)
+
+
+def card_dict(job):
+    """One Today card: the list serialization minus the unused breakdowns.
+
+    `eligibility` and `apply_status_detail` stay whole -- the card shows the
+    verdict, the matched refusal words and the Apply tooltip. Of the
+    discovery breakdown the card reads only `reasons`.
+    """
+    data = job.to_dict(summary=True)
+    for field in CARD_OMITTED_FIELDS:
+        data.pop(field, None)
+    discovery = data.get('discovery_breakdown')
+    if isinstance(discovery, dict):
+        data['discovery_breakdown'] = {'reasons': discovery.get('reasons') or []}
+    return data
+
 #: "Just posted" window, in hours.
 FRESH_HOURS = 48
 
@@ -294,7 +321,7 @@ def build_dashboard(models, freshness_categories=None, families=None,
             'detail': meta['detail'],
             'empty_message': meta['empty'],
             'count': len(jobs),
-            'jobs': [job.to_dict(summary=True) for job in jobs],
+            'jobs': [card_dict(job) for job in jobs],
         })
 
     provisional = sum(

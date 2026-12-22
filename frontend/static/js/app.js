@@ -384,7 +384,321 @@ function initToday() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Actionable shortlist — up to ten screened matches (/api/shortlist)
+// ---------------------------------------------------------------------------
+// Served from the stored pool, so it renders at once with the time of the
+// last completed refresh. While a refresh runs, batches are stored as each
+// source / employer board finishes, and the panel is re-read when the
+// running count of new jobs moves.
+
+const SHORTLIST_ACTION_TONE = {
+    'Apply now': 'pill-ok',
+    'Confirm with recruiter': 'pill-warn',
+    'Review experience': 'pill-warn',
+    'Stretch': 'pill-info',
+};
+const EXPERIENCE_TONE = {
+    eligible: 'sl-ok', exception: 'sl-unknown', review: 'sl-unknown',
+    excluded: 'sl-bad', unverified: 'sl-unknown',
+};
+// A destination in one of these states must never get an employer button.
+const LINK_BAD_STATES = new Set(['closed', 'mismatch', 'generic_redirect', 'job_board']);
+const SHORTLIST_AUTH_LABEL = {
+    initial_opt: 'Initial OPT',
+    stem_opt: 'STEM OPT',
+    future_sponsorship: 'Sponsorship after OPT',
+};
+
+async function loadShortlist() {
+    const panel = document.getElementById('shortlistPanel');
+    if (!panel) return;
+    try {
+        const data = await fetchAPI('/shortlist');
+        state.shortlist = data;
+        renderShortlist(panel, data);
+        watchLinkChecks(data);
+    } catch (err) {
+        panel.innerHTML = `<p class="muted-note">Could not load the shortlist: ${escapeHtml(err.message || 'unknown error')}</p>`;
+    }
+}
+
+// The shortlist renders from stored results at once; the server checks the
+// employer links its cards need in the background (services/apply_link).
+// While that runs, poll its progress and re-read the shortlist when it ends.
+let shortlistLinkPoll = null;
+function watchLinkChecks(data) {
+    const checks = (data && data.link_checks) || {};
+    if (!checks.running || shortlistLinkPoll) return;
+    shortlistLinkPoll = setInterval(async () => {
+        try {
+            const status = await fetchAPI('/shortlist/link-checks');
+            if (status.running) return;
+            clearInterval(shortlistLinkPoll);
+            shortlistLinkPoll = null;
+            await loadShortlist();
+        } catch (err) {
+            clearInterval(shortlistLinkPoll);
+            shortlistLinkPoll = null;
+        }
+    }, 3000);
+}
+
+function shortlistAuth(auth) {
+    return Object.keys(SHORTLIST_AUTH_LABEL).map((key) => {
+        const item = auth[key] || {};
+        const quote = item.evidence
+            ? ` <q>${escapeHtml(item.evidence)}</q>${item.source ? ` <a href="${escapeAttr(item.source)}" target="_blank" rel="noopener">source</a>` : ''}`
+            : '';
+        return `<li><strong>${SHORTLIST_AUTH_LABEL[key]}:</strong> ${escapeHtml(item.label || 'Unknown — ask recruiter')}${quote}</li>`;
+    }).join('') + (auth.secondary_signals || []).map(
+        (s) => `<li class="muted-note">Secondary signal: ${escapeHtml(s)}</li>`).join('');
+}
+
+const SHORTLIST_CATEGORY_TONE = {
+    confirmed: 'pill-ok',
+    likely: 'pill-info',
+    early_career: '',
+    conflict: 'pill-warn',
+};
+
+function quoted(text) {
+    return text ? ` <q>${escapeHtml(text)}</q>` : '';
+}
+
+/** Graduation, start and June compatibility — each with the posting's words. */
+function shortlistTiming(timing) {
+    if (!timing) return '';
+    const grad = timing.graduation || {};
+    const start = timing.start || {};
+    const tone = timing.june === 'supported' ? 'sl-ok' : timing.june === 'conflict' ? 'sl-bad' : 'sl-unknown';
+    return `
+        <li><strong>Cohort:</strong> ${escapeHtml(timing.cohort || 'not named')}${quoted(timing.cohort_evidence && timing.cohort_evidence !== timing.cohort ? timing.cohort_evidence : '')}</li>
+        <li><strong>Graduation window:</strong> ${escapeHtml(grad.reason || 'not stated')}${quoted(grad.evidence)}</li>
+        <li class="${tone}"><strong>Start:</strong> ${escapeHtml(timing.start_label || 'Start date unknown')}${quoted(start.evidence)}</li>`;
+}
+
+function shortlistArrangement(arr) {
+    if (!arr) return '';
+    const kind = arr.type ? arr.type.charAt(0).toUpperCase() + arr.type.slice(1) : 'Arrangement not stated';
+    const notes = (arr.restrictions || []).join(' · ');
+    return `<p class="sl-meta"><i class="fas fa-location-dot"></i> ${escapeHtml(kind)}${notes ? ` — ${escapeHtml(notes)}` : ''}${arr.maine_label ? ` · <span class="${arr.maine === 'eligible' ? 'sl-ok' : arr.maine === 'not_eligible' ? 'sl-bad' : 'sl-unknown'}">${escapeHtml(arr.maine_label)}</span>` : ''}</p>
+        ${arr.evidence || arr.commute_evidence ? `<p class="sl-quote">${quoted(arr.evidence || arr.commute_evidence)}</p>` : ''}`;
+}
+
+function shortlistChanges(changes) {
+    if (!changes || !changes.length) return '';
+    return `<details class="sl-details sl-changes" open><summary><i class="fas fa-code-compare"></i> Posting changed (${changes.length})</summary><ul>${changes.map((c) => `
+        <li>${escapeHtml(formatDate(c.detected_at))}: <strong>${escapeHtml(c.field.replace(/_/g, ' '))}</strong>
+        ${c.old_value ? `<q>${escapeHtml(c.old_value)}</q> → ` : ''}<q>${escapeHtml(c.new_value || '(removed)')}</q>
+        ${c.conflict ? `<span class="sl-bad"> — conflict: ${escapeHtml(c.conflict)}</span>` : ''}</li>`).join('')}</ul></details>`;
+}
+
+/** The employer button, only for a destination verified on the employer's
+ *  own record or page (services/apply_link). Opening it never records an
+ *  application — "I submitted this" is always the user's own action. */
+function applyButton(apply, primary) {
+    const a = apply || {};
+    if (!a.verified || !a.url) return '';
+    const label = a.button_label || 'Open employer posting';
+    return `<a class="btn ${primary ? 'btn-primary sl-apply' : 'btn-ghost btn-sm'}" href="${escapeAttr(a.url)}"
+               target="_blank" rel="noopener noreferrer" data-apply-link="1"
+               title="Opens the employer's ${a.kind === 'application_form' ? 'application form' : 'posting'} in a new tab. It does not mark the job applied.">
+            <i class="fas fa-arrow-up-right-from-square"></i> ${escapeHtml(label)}${primary ? '' : ' (review first)'}</a>`;
+}
+
+/** Link status and last check, with each check the destination passed. */
+function applyStatus(apply) {
+    const a = apply || {};
+    const when = a.verified && a.verified_at ? `verified ${formatDate(a.verified_at)}`
+        : a.checked_at ? `last checked ${formatDate(a.checked_at)}` : 'not checked yet';
+    const tone = a.verified ? 'sl-ok' : LINK_BAD_STATES.has(a.status) ? 'sl-bad' : 'sl-unknown';
+    const retry = a.retry_pending ? ' · temporary failure — last known status kept, retry queued' : '';
+    const checks = Object.entries(a.checks || {}).map(([name, c]) =>
+        `<li class="${c.ok ? 'sl-ok' : 'sl-bad'}">${escapeHtml(name.replace(/_/g, ' '))}: ${escapeHtml(c.detail || (c.ok ? 'confirmed' : 'not confirmed'))}</li>`).join('');
+    return `<p class="sl-meta sl-link-status"><i class="fas fa-link"></i> <span class="${tone}">${escapeHtml(a.status_label || 'Not checked yet')}</span> · ${escapeHtml(when)}${escapeHtml(retry)}${a.detail && !a.verified ? ` — ${escapeHtml(a.detail)}` : ''}</p>
+        ${checks ? `<details class="sl-details"><summary>Link checks</summary><ul>${checks}</ul></details>` : ''}`;
+}
+
+function shortlistLink(item, withButton = true) {
+    const a = item.apply || {};
+    // Only a card on the primary list is "eligible" for the prominent button;
+    // a restricted lead, a conflict or an applied job gets the plain link.
+    const primary = item.placement === 'primary' && !item.is_applied;
+    const parts = [withButton ? applyButton(a, primary) : ''];
+    if (!a.verified) {
+        parts.push(`<span class="sl-unverified"><i class="fas fa-unlink"></i> ${escapeHtml(
+            !a.status || a.status === 'unchecked' ? 'Employer application link unverified — check queued' : a.status_label)}</span>`);
+        // An unconfirmed employer URL may still be opened, labelled as such —
+        // but never one we found closed, redirected or pointing elsewhere.
+        if (a.url && !a.source_listing && !LINK_BAD_STATES.has(a.status)) {
+            parts.push(`<a class="btn btn-ghost btn-sm" href="${escapeAttr(a.url)}" target="_blank" rel="noopener noreferrer">Open link (unverified)</a>`);
+        }
+    }
+    const listing = a.source_listing;
+    if (listing) {
+        parts.push(listing.url
+            ? `<a class="btn btn-ghost btn-sm" href="${escapeAttr(listing.url)}" target="_blank" rel="noopener noreferrer">Source listing on ${escapeHtml(listing.host)} — not the employer</a>`
+            : `<span class="muted-note">Source listing on ${escapeHtml(listing.host)} is not linked: opening it records an application there.</span>`);
+    }
+    if (!a.url && !listing) parts.push('<span class="muted-note">No link stored</span>');
+    return parts.filter(Boolean).join(' ');
+}
+
+/** Required / preferred / alternative / exception, each in the posting's words. */
+function shortlistExperience(exp) {
+    if (!exp || !exp.status) return '';
+    const rows = [];
+    const req = exp.required || {};
+    if (req.quote) {
+        rows.push(`<li><strong>Required:</strong>${quoted(req.quote)}${req.conflicting_quote ? ` <span class="sl-bad">— elsewhere:</span>${quoted(req.conflicting_quote)}` : ''}</li>`);
+    }
+    if (exp.alternative && exp.alternative !== req.quote) rows.push(`<li><strong>Degree alternative:</strong>${quoted(exp.alternative)}</li>`);
+    if (exp.exception) rows.push(`<li><strong>Exception:</strong>${quoted(exp.exception)}</li>`);
+    if (exp.preferred && exp.preferred.quote) rows.push(`<li><strong>Preferred (ranking only):</strong>${quoted(exp.preferred.quote)}</li>`);
+    (exp.qualifies || []).forEach((q) => rows.push(
+        `<li><strong>Counts: ${escapeHtml(q.kind)}</strong>${quoted(q.quote)}${(q.yours || []).length ? ` <span class="muted-note">— yours: ${escapeHtml(q.yours.join('; '))}</span>` : ''}</li>`));
+    if (exp.new_grad && !rows.length) rows.push(`<li><strong>New-grad path:</strong>${quoted(exp.new_grad)}</li>`);
+    return `<div class="sl-exp"><p class="${EXPERIENCE_TONE[exp.status] || ''}"><strong>${escapeHtml(exp.label)}:</strong> ${escapeHtml(exp.reason || '')}</p>
+        ${rows.length ? `<ul>${rows.join('')}</ul>` : ''}</div>`;
+}
+
+function shortlistCard(item) {
+    const dates = item.dates || {};
+    const checked = dates.last_checked ? formatDate(dates.last_checked) : 'never';
+    const verified = dates.last_verified ? formatDate(dates.last_verified) : null;
+    const badges = [
+        item.is_new_find ? '<span class="pill pill-info">New find</span>' : '',
+        item.is_saved ? '<span class="pill">Saved</span>' : '',
+        item.is_applied ? `<span class="pill">${escapeHtml(item.application_status || 'Applied')}</span>` : '',
+        `<span class="pill sl-conf-${escapeAttr(item.confidence)}">${escapeHtml(item.confidence)} confidence</span>`,
+    ].join('');
+    const reasons = (item.category_reasons || []).filter(Boolean);
+    const degree = item.degree_fit || {};
+    return `
+        <article class="sl-card sl-cat-${escapeAttr(item.category || 'none')}">
+            <div class="sl-head">
+                ${item.category_label ? `<span class="pill ${SHORTLIST_CATEGORY_TONE[item.category] || ''}">${escapeHtml(item.category_label)}</span>` : ''}
+                <span class="pill ${SHORTLIST_ACTION_TONE[item.action] || ''}">${escapeHtml(item.action)}</span>
+                <span class="sl-score" title="Shortlist score within its class (duties 40 / timing 25 / authorization 20 / freshness 10 / preference 5)">${item.score}</span>
+                ${badges}
+            </div>
+            <h4 class="sl-title">${escapeHtml(item.title)} <span class="sl-company">— ${escapeHtml(item.company)}</span></h4>
+            <p class="sl-meta">${escapeHtml(item.location || 'Location not stated')}${item.requisition_id ? ` · Req ${escapeHtml(item.requisition_id)}` : ''}${item.employment_type ? ` · ${escapeHtml(item.employment_type)}` : ''}</p>
+            ${shortlistArrangement(item.arrangement)}
+            <p class="sl-meta">${escapeHtml(dates.posted_label || '')} · first seen ${escapeHtml(dates.first_seen ? formatDate(dates.first_seen) : 'unknown')}${dates.application_deadline ? ` · closes ${escapeHtml(dates.application_deadline.slice(0, 10))}` : ''}</p>
+            ${item.timing && item.timing.match_label ? `<p class="sl-meta"><i class="fas fa-graduation-cap"></i> ${escapeHtml(item.timing.match_label)} · <span class="${item.timing.june === 'supported' ? 'sl-ok' : item.timing.june === 'conflict' ? 'sl-bad' : 'sl-unknown'}">${escapeHtml((item.timing.start_label || '').split(' — ')[0])}</span></p>` : ''}
+            <div class="sl-why"><strong>Why it matched:</strong>
+                <ul>${reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}<li>${escapeHtml(item.why)}</li></ul>
+            </div>
+            ${item.main_issue ? `<p class="sl-issue"><i class="fas fa-triangle-exclamation"></i> ${escapeHtml(item.main_issue)}</p>` : ''}
+            ${shortlistExperience(item.experience)}
+            <ul class="sl-auth-summary">${shortlistAuth(item.work_authorization || {})}</ul>
+            ${shortlistChanges(item.changes)}
+            <details class="sl-details" ${item.category === 'confirmed' || item.category === 'conflict' ? 'open' : ''}><summary>Timing and degree evidence</summary>
+                <ul>${shortlistTiming(item.timing)}
+                    <li><strong>Degree:</strong> ${escapeHtml(degree.reason || 'not stated')}${quoted(degree.evidence)}</li></ul>
+                ${(item.issues || []).length > 1 ? `<ul>${item.issues.slice(1).map((i) => `<li>${escapeHtml(i)}</li>`).join('')}</ul>` : ''}
+            </details>
+            ${applyStatus(item.apply)}
+            <div class="sl-actions">${shortlistLink(item)}</div>
+        </article>`;
+}
+
+function shortlistSection(title, items, note, open = true) {
+    if (!items || !items.length) return '';
+    const body = `<div class="sl-grid">${items.map(shortlistCard).join('')}</div>`;
+    if (!open) {
+        return `<details class="sl-section"><summary><strong>${escapeHtml(title)}</strong> <span class="muted-note">(${items.length}) ${note ? `— ${escapeHtml(note)}` : ''}</span></summary>${body}</details>`;
+    }
+    return `<div class="sl-section"><h3>${escapeHtml(title)} <span class="muted-note">(${items.length})</span></h3>
+        ${note ? `<p class="muted-note">${escapeHtml(note)}</p>` : ''}${body}</div>`;
+}
+
+/** Alerts for changes to postings you applied to; dismissing keeps history. */
+function shortlistAlerts(alerts) {
+    if (!alerts || !alerts.length) return '';
+    return `<div class="sl-alerts" role="alert">${alerts.map((a) => `
+        <div class="sl-alert ${a.conflict ? 'sl-alert-conflict' : ''}">
+            <i class="fas fa-bell"></i>
+            <div><strong>${escapeHtml(a.title)} — ${escapeHtml(a.company)}</strong>
+                <span class="muted-note">(you applied · ${escapeHtml(a.application_status || 'applied')})</span><br>
+                ${escapeHtml(a.field.replace(/_/g, ' '))} changed${a.old_value ? ` from <q>${escapeHtml(a.old_value)}</q>` : ''} to <q>${escapeHtml(a.new_value || '(removed)')}</q>
+                ${a.conflict ? `<br><span class="sl-bad"><strong>New conflict:</strong> ${escapeHtml(a.conflict)}</span>` : ''}
+                <br><span class="muted-note">Detected ${escapeHtml(formatDate(a.detected_at))}. Your application status, notes and history are unchanged.</span>
+            </div>
+            <div class="sl-alert-actions">
+                ${a.apply_url ? `<a class="btn btn-ghost btn-sm" href="${escapeAttr(a.apply_url)}" target="_blank" rel="noopener">Open posting</a>` : ''}
+                <button class="btn btn-ghost btn-sm" data-ack-change="${a.id}">Dismiss</button>
+            </div>
+        </div>`).join('')}</div>`;
+}
+
+function shortlistStatusLine(data) {
+    const last = data.last_refresh || {};
+    const cov = last.coverage || null;
+    const asOf = data.as_of ? formatDate(data.as_of) : 'no completed refresh yet';
+    const parts = [`Refreshed ${escapeHtml(asOf)}`];
+    if (last.duration_seconds != null) parts.push(`took ${Math.round(last.duration_seconds)} s`);
+    if (last.first_shortlist_seconds != null) parts.push(`first verified match after ${last.first_shortlist_seconds} s`);
+    if (cov) parts.push(`${cov.sources_ok}/${cov.sources_ran} sources OK`);
+    const links = data.link_checks || {};
+    if (links.running) parts.push(`checking ${links.total || ''} employer links in the background (${links.done || 0} done)`);
+    let coverage = '';
+    if (cov && !cov.complete) {
+        const bits = [];
+        if ((cov.failed || []).length) bits.push(`failed: ${cov.failed.join(', ')}`);
+        if ((cov.timed_out || []).length) bits.push(`timed out: ${cov.timed_out.join(', ')}`);
+        coverage = `<p class="sl-issue"><i class="fas fa-triangle-exclamation"></i> Partial coverage in the last refresh — ${escapeHtml(bits.join('; '))}. Matches from those sources may be missing.</p>`;
+    }
+    let running = '';
+    if (data.refresh_in_progress) {
+        const p = data.refresh_progress || {};
+        const failed = (p.failed_sources || []).length ? ` · failed so far: ${p.failed_sources.join(', ')}` : '';
+        running = `<p class="sl-running"><span class="pill pill-info"><i class="fas fa-spinner fa-spin"></i> Refresh running</span>
+            ${(p.sources_done || []).length}/${p.sources_total || '?'} sources · ${p.total_new_jobs || 0} new stored · ${p.links_verified_in_run || 0} links verified · <strong>${p.shortlist_matches_in_run || 0} verified shortlist match(es)</strong>${escapeHtml(failed)}
+            <span class="muted-note">${escapeHtml(p.message || '')}</span></p>`;
+    }
+    return `<span class="muted-note">${parts.join(' · ')}</span>${running}${coverage}`;
+}
+
+function renderShortlist(panel, data) {
+    const counts = data.counts || {};
+    const groups = data.groups || {};
+    const excluded = Object.entries(counts.excluded || {})
+        .map(([k, v]) => `${escapeHtml((data.excluded_labels || {})[k] || k)}: ${v}`).join(' · ');
+    const primary = (groups.confirmed || []).length + (groups.likely || []).length + (groups.early_career || []).length;
+    panel.innerHTML = `
+        <div class="sl-top">
+            <h2>Your shortlist</h2>
+            ${shortlistStatusLine(data)}
+        </div>
+        ${shortlistAlerts(data.change_alerts)}
+        ${primary ? '' : '<p class="muted-note">No posting passes the eligibility screen yet.</p>'}
+        ${shortlistSection('Confirmed cohort match', groups.confirmed, 'The stated graduation window includes May 2027 and the degree criteria fit. Stays listed after it ages out of the 7-day window.')}
+        ${shortlistSection('Likely cohort match', groups.likely, 'Explicitly a 2027 cohort (or a later 2027 cohort), but the degree level, graduation window or start date is not fully stated.')}
+        ${shortlistSection('Early-career leads', groups.early_career, 'Junior / associate / Engineer I or ≤2 years required, with a strong skills match. Timing unknown.')}
+        ${shortlistSection('Restricted leads', data.restricted_leads, 'Says it does not sponsor, without saying how OPT is treated. Ask before applying.')}
+        ${shortlistSection('Timing or eligibility conflicts', groups.conflict, 'An explicit requirement you do not meet, quoted from the posting.', false)}
+        ${shortlistSection('Already applied', data.already_applied, 'Kept visible; any new conflict is flagged.')}
+        ${shortlistSection('Other recent target roles', data.other_roles, 'No cohort, early-career signal or junior requirement stated — not counted as matches.', false)}
+        ${excluded ? `<details class="sl-details"><summary>Screened out: ${counts.excluded_total || 0}</summary><p class="muted-note">${excluded}</p></details>` : ''}`;
+    panel.querySelectorAll('[data-ack-change]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            try {
+                await fetchAPI(`/changes/${btn.dataset.ackChange}/ack`, { method: 'POST' });
+                loadShortlist();
+            } catch (err) {
+                btn.disabled = false;
+                showToast(`Could not dismiss: ${err.message || 'unknown error'}`, 'error');
+            }
+        });
+    });
+}
+
 async function loadToday() {
+    loadShortlist();
     const limit = document.getElementById('todayLimit')?.value || 10;
     const realistic = document.getElementById('todayRealisticOnly')?.checked !== false;
     showLoading('todayJobsList', 'Ranking today’s opportunities…');
@@ -601,9 +915,21 @@ function pollRefreshUntilDone() {
             const data = await fetchAPI('/refresh/status');
             renderRefreshBannerQuiet(data);
             if (data.in_progress) {
+                // Results are stored batch by batch; re-read the shortlist
+                // when the run has stored something new.
+                // Re-read the shortlist whenever the run stores a job or
+                // verifies a link: an eligible, verified match then appears
+                // without waiting for the slow sources.
+                const p = (data.current || {}).progress || {};
+                const stamp = `${p.total_new_jobs || 0}/${p.links_verified_in_run || 0}/${p.shortlist_matches_in_run || 0}`;
+                if (stamp !== refreshState.lastStored) {
+                    refreshState.lastStored = stamp;
+                    loadShortlist();
+                }
                 setTimeout(tick, 3000);
                 return;
             }
+            refreshState.lastStored = null;
             refreshState.polling = false;
             refreshState.lastResult = data.last_run;
             showToast(
@@ -634,7 +960,10 @@ function renderRefreshBannerQuiet(data) {
         <span class="pill pill-info"><i class="fas fa-spinner fa-spin"></i> Running</span>
         <span class="refresh-counts">
             ${done}/${progress.sources_total || '?'} sources ·
-            <strong>${progress.total_new_jobs || 0} new</strong> so far
+            <strong>${progress.total_new_jobs || 0} new</strong> so far ·
+            ${progress.links_verified_in_run || 0} links verified ·
+            ${progress.shortlist_matches_in_run || 0} shortlist match(es)
+            ${(progress.failed_sources || []).length ? `· <span class="refresh-error">failed: ${escapeHtml(progress.failed_sources.join(', '))}</span>` : ''}
         </span>
         <span class="refresh-when">${escapeHtml((data.current || {}).message || '')}</span>`;
 }
@@ -1228,6 +1557,70 @@ function lifecycleChip(job) {
         job.lifecycle_reason || ui.label)}"><i class="fas ${ui.icon}"></i> ${escapeHtml(ui.label)}</span>`;
 }
 
+// Work authorization as the posting states it (eligibility.work_authorization_state).
+// "Not stated" is shown as such — silence is never rendered as an answer.
+const WORK_AUTH_UI = {
+    blocked: { icon: 'fa-ban', tone: 'bad' },
+    verify: { icon: 'fa-circle-question', tone: 'warn' },
+    supported: { icon: 'fa-passport', tone: 'ok' },
+    unknown: { icon: 'fa-circle-minus', tone: 'muted' },
+};
+function workAuthChip(job) {
+    const wa = job.eligibility && job.eligibility.work_authorization;
+    if (!wa || !wa.state) return '';
+    const ui = WORK_AUTH_UI[wa.state] || WORK_AUTH_UI.unknown;
+    const tip = [wa.reason, wa.evidence ? `“${wa.evidence}”` : ''].filter(Boolean).join(' — ');
+    return `<span class="life-chip life-${ui.tone}" title="${escapeAttr(tip || wa.label)}"
+        ><i class="fas ${ui.icon}"></i> ${escapeHtml(wa.label)}</span>`;
+}
+
+const START_FIT_UI = {
+    fits: { icon: 'fa-calendar-check', tone: 'ok' },
+    unknown: { icon: 'fa-calendar', tone: 'muted' },
+    conflict: { icon: 'fa-calendar-xmark', tone: 'bad' },
+};
+function startFitChip(job) {
+    const sf = job.eligibility && job.eligibility.start_fit;
+    if (!sf || !sf.state) return '';
+    const ui = START_FIT_UI[sf.state] || START_FIT_UI.unknown;
+    return `<span class="life-chip life-${ui.tone}" title="${escapeAttr(sf.reason || sf.label)}"
+        ><i class="fas ${ui.icon}"></i> ${escapeHtml(sf.label)}</span>`;
+}
+
+// The employer's own record: requisition, deadline, last check. Each item is
+// shown only when the employer published it — never filled in.
+function postingFactsChips(job) {
+    const out = [];
+    if (job.requisition_id) {
+        out.push(`<span class="disc-chip" title="Employer requisition number">Req ${escapeHtml(job.requisition_id)}</span>`);
+    }
+    if (job.closing_date) {
+        const closes = parseApiDate(job.closing_date);
+        if (closes && !isNaN(closes)) {
+            out.push(`<span class="disc-chip" title="Employer's application deadline">Closes ${escapeHtml(
+                closes.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }))}</span>`);
+        }
+    }
+    if (job.last_verified_at) {
+        const checked = parseApiDate(job.last_verified_at);
+        if (checked && !isNaN(checked)) {
+            out.push(`<span class="disc-chip" title="Last time the employer link was checked">Checked ${escapeHtml(
+                checked.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</span>`);
+        }
+    }
+    return out.join('');
+}
+
+// The original employer link, always openable. It is not the Apply button:
+// Apply stays gated on a verified link and a ready verdict (AGENTS.md #5, #39).
+function employerLink(job) {
+    const url = job.application_url || job.job_url;
+    if (!url || job.can_apply) return '';
+    return `<a class="btn btn-sm btn-ghost" href="${escapeAttr(url)}" target="_blank" rel="noopener"
+               title="${escapeAttr('Open the original posting (' + (job.application_url_status || 'unverified') + ' link)')}">
+             <i class="fas fa-up-right-from-square"></i> Employer posting</a>`;
+}
+
 // §5 — Hidden Role and Discovery, shown only where they carry a signal.
 function hiddenRoleChip(job) {
     if (!job.hidden_role_score) return '';
@@ -1287,6 +1680,24 @@ function whyRecommended(job) {
         <strong>${escapeHtml(label)}</strong> — ${escapeHtml(parts.join(' · '))}</div>`;
 }
 
+// Eligibility gate (AGENTS.md #39): a hard failure with the exact words that
+// triggered it, or the open questions to put to the employer. Empty when the
+// job has no verdict, rather than implying it passed.
+function eligibilityNotes(job) {
+    const elig = job.eligibility || {};
+    if (elig.status === 'failed') {
+        const f = (elig.failures || [])[0] || {};
+        const quote = f.matched_text ? ` — “${f.matched_text}”` : '';
+        return `<div class="elig-notes elig-failed" title="${escapeAttr(f.evidence || '')}">
+            <strong>Not eligible</strong>${escapeHtml(quote)}</div>`;
+    }
+    if (elig.status !== 'needs_review') return '';
+    const asks = [...new Set((elig.open_items || []).flatMap(i => i.questions || []))];
+    if (!asks.length) return '';
+    return `<details class="elig-notes"><summary>Ask the employer (${asks.length})</summary>
+        <ul>${asks.map(q => `<li>${escapeHtml(q)}</li>`).join('')}</ul></details>`;
+}
+
 // Resolve pre-V2 stored band names for display. The API already sends the
 // canonical value; this is the belt-and-braces.
 function canonicalRecommendation(job) {
@@ -1321,7 +1732,10 @@ function smartJobCard(job, rank) {
 
     // Offer a re-check whenever the link is not confirmed, so "Unable to
     // verify" is a state the user can act on rather than a dead end.
-    const verifyButton = (!job.can_apply && job.application_url)
+    // Only when the link itself is unconfirmed: a verified link held back by
+    // the eligibility gate gains nothing from being re-checked.
+    const verifyButton = (!job.can_apply && job.application_url
+                          && job.application_url_status !== 'verified')
         ? `<button class="btn btn-sm btn-ghost" data-verify-job="${job.id}"
                    title="Check this apply link now">
              <i class="fas fa-link"></i> Verify</button>`
@@ -1349,10 +1763,13 @@ function smartJobCard(job, rank) {
                 ${provisionalChip(job)}
                 ${freshnessCategoryChip(job)}
                 ${lifecycleChip(job)}
+                ${workAuthChip(job)}
+                ${startFitChip(job)}
                 ${readiness != null ? `<span class="readiness-chip" title="Application readiness">📋 ${readiness}%</span>` : ''}
                 ${effort ? `<span class="muted-chip" title="Estimated application effort">⏱ ${escapeHtml(effort)}</span>` : ''}
             </div>
             ${whyRecommended(job)}
+            ${eligibilityNotes(job)}
             <div class="smart-meta">
                 <span><i class="fas fa-building"></i> ${escapeHtml(job.company)}</span>
                 <span><i class="fas fa-map-marker-alt"></i> ${escapeHtml(job.location || 'Location unknown')}</span>
@@ -1368,6 +1785,7 @@ function smartJobCard(job, rank) {
                 ${competition}
                 <span><i class="fas fa-dollar-sign"></i> ${escapeHtml(job.salary_display || 'Unknown')}</span>
                 ${discoveryChip(job)}
+                ${postingFactsChips(job)}
             </div>
             <div class="smart-explain">
                 ${reasons.length ? `<div class="explain-block ok">
@@ -1386,6 +1804,7 @@ function smartJobCard(job, rank) {
                 <button class="btn btn-sm btn-ghost" data-prepare-job="${job.id}">
                     <i class="fas fa-wand-magic-sparkles"></i> Prepare</button>
                 ${verifyButton}
+                ${employerLink(job)}
                 ${applyButton}
                 <button class="btn btn-sm btn-ghost" data-mark-applied="${job.id}">
                     <i class="fas fa-check"></i> Mark applied</button>
@@ -1819,6 +2238,7 @@ const SOURCE_HEALTH_UI = {
     failing:  { icon: '✕', cls: 'pill-risk' },
     warning:  { icon: '!', cls: 'pill-warn' },
     disabled: { icon: '—', cls: 'pill-muted' },
+    quota:    { icon: '⏸', cls: 'pill-warn' },
     idle:     { icon: '·', cls: 'pill-muted' },
     running:  { icon: '⟳', cls: 'pill-info' },
 };
@@ -1846,6 +2266,8 @@ function renderSourceHealth(metrics) {
                     : ''}</div>`
             : (s.last_message
                 ? `<div class="muted-note">${escapeHtml(s.last_message)}</div>` : '');
+        const quotaNote = s.quota_summary
+            ? `<div class="muted-note">Usage: ${escapeHtml(s.quota_summary)}</div>` : '';
         const rejectDetail = Object.entries(s.rejected_breakdown || {})
             .filter(([, n]) => n > 0)
             .map(([reason, n]) => `${reason.replace(/_/g, ' ')}: ${n}`)
@@ -1855,7 +2277,7 @@ function renderSourceHealth(metrics) {
                 <td>
                     <strong>${escapeHtml(s.label || s.source)}</strong>
                     <span class="pill ${ui.cls}">${ui.icon} ${escapeHtml(s.health)}</span>
-                    ${note}
+                    ${note}${quotaNote}
                 </td>
                 <td>${s.jobs_discovered}</td>
                 <td>${s.jobs_accepted}</td>
@@ -2027,6 +2449,10 @@ async function loadJobs() {
             ...(state.filters.careerFamily && { career_family: state.filters.careerFamily }),
             ...(state.filters.industry && { industry: state.filters.industry }),
             ...(state.filters.remote && { remote: state.filters.remote }),
+            ...(state.filters.market && { market: state.filters.market }),
+            ...(state.filters.firstSeenHours && { first_seen_hours: state.filters.firstSeenHours }),
+            ...(state.filters.workAuth && { work_auth: state.filters.workAuth }),
+            ...(state.filters.startFit && { start_fit: state.filters.startFit }),
             ...(state.filters.priority && { recommendation: state.filters.priority }),
             ...(state.filters.freshnessCategory
                 && { freshness_category: state.filters.freshnessCategory }),
@@ -2194,6 +2620,10 @@ function initFilters() {
     bind('careerFamilyFilter', 'careerFamily');
     bind('industryFilter', 'industry');
     bind('remoteFilter', 'remote');
+    bind('marketFilter', 'market');
+    bind('firstSeenFilter', 'firstSeenHours');
+    bind('workAuthFilter', 'workAuth');
+    bind('startFitFilter', 'startFit');
     bind('priorityFilter', 'priority');
     bind('freshnessCategoryFilter', 'freshnessCategory');
     bind('confidenceFilter', 'confidence');
@@ -2220,6 +2650,7 @@ function initFilters() {
             // Clearing returns to the *default* scope, not to "everything" —
             // §8 says the default view leads with fresh full-time postings.
             careerFamily: '', industry: '', remote: '', priority: '',
+            market: '', firstSeenHours: '', workAuth: '', startFit: '',
             freshnessCategory: 'NEW,RECENT', confidence: '', lifecycle: '',
             fullTimeOnly: true, hiddenGems: false, underRadar: false,
         };
@@ -2227,6 +2658,7 @@ function initFilters() {
         ['sourceFilter', 'locationFilter', 'dateFilter', 'statusFilter',
          'sponsorshipFilter', 'roleTierFilter', 'minMatchFilter',
          'careerFamilyFilter', 'industryFilter', 'remoteFilter',
+         'marketFilter', 'firstSeenFilter', 'workAuthFilter', 'startFitFilter',
          'priorityFilter', 'confidenceFilter', 'lifecycleFilter'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.value = '';
@@ -2394,12 +2826,11 @@ async function openJobModal(jobId) {
                         <span>${job.required_years !== null && job.required_years !== undefined
                             ? `${job.required_years} years` : 'Not stated'}</span>
                     </div>
-                    <div class="info-row">
-                        <span class="label">Apply link:</span>
-                        <span>${escapeHtml(job.application_url_status || 'unknown')}
-                          ${job.last_verified_at
-                            ? `<span class="muted-note">checked ${formatDate(job.last_verified_at)}</span>` : ''}</span>
-                    </div>
+                </div>
+                ${shortlistExperience(job.experience_requirement)}
+                <div class="detail-apply-link">
+                    ${applyStatus(job.apply_link)}
+                    <div class="sl-actions">${shortlistLink({ apply: job.apply_link, category: 'detail', is_applied: job.is_applied }, false)}</div>
                 </div>
 
                 <div class="detail-scores">
@@ -2464,12 +2895,9 @@ async function openJobModal(jobId) {
                     <button class="btn btn-ghost" id="verifyJobBtn" data-job-id="${job.id}">
                         <i class="fas fa-link"></i> Verify link
                     </button>
-                    ${job.can_apply ? `
-                        <button class="btn btn-primary" id="openJobPostingBtn">
-                            <i class="fas fa-external-link-alt"></i> Apply now
-                        </button>` : `
-                        <button class="btn" disabled title="${escapeAttr(job.can_apply_label || 'Unable to verify')}">
-                            <i class="fas fa-unlink"></i> ${escapeHtml(job.can_apply_label || (job.application_url ? 'Unable to verify' : 'No apply link'))}
+                    ${(job.apply_link || {}).verified ? applyButton(job.apply_link, true) : `
+                        <button class="btn" disabled title="${escapeAttr((job.apply_link || {}).detail || 'Employer application link unverified')}">
+                            <i class="fas fa-unlink"></i> ${escapeHtml((job.apply_link || {}).status_label || 'Employer application link unverified')}
                         </button>`}
                 </div>
                 

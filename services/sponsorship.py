@@ -8,6 +8,8 @@ Rules enforced here:
   * When nothing is stated, the status is UNKNOWN, not "probably fine".
 """
 
+import re
+
 from config.settings import Config
 from services.text_utils import clean_html, find_evidence
 
@@ -39,48 +41,107 @@ def assess_sponsorship(title, description, feed_hint=None, source=None):
 
     hint = (feed_hint or '').strip().lower().replace(' ', '_') if feed_hint else ''
     if hint in ('no_sponsorship', 'does_not_offer_sponsorship', 'no'):
-        return _result(RED, 'Source feed states no sponsorship',
+        # A refusal without a word about OPT: review, not a verdict (see
+        # _is_hard_block).
+        return _result(YELLOW, 'Source feed states no sponsorship; how OPT is treated '
+                               'is not stated',
                        f'Feed field: sponsorship = {feed_hint}',
-                       source or 'source_feed')
+                       source or 'source_feed',
+                       matched_text=f'sponsorship = {feed_hint}')
     if hint in ('citizenship_required', 'us_citizenship_required'):
         return _result(RED, 'Source feed states citizenship required',
                        f'Feed field: sponsorship = {feed_hint}',
-                       source or 'source_feed')
+                       source or 'source_feed',
+                       matched_text=f'sponsorship = {feed_hint}')
     if hint in ('offers_sponsorship', 'sponsors', 'yes'):
         return _result(GREEN, 'Source feed states sponsorship offered',
                        f'Feed field: sponsorship = {feed_hint}',
-                       source or 'source_feed')
+                       source or 'source_feed',
+                       matched_text=f'sponsorship = {feed_hint}')
 
     if not text.strip('. '):
         return _result(UNKNOWN, 'No description available to analyze', None, None)
 
+    result = _classify_text(text)
+    everify = find_evidence(text, EVERIFY_PATTERN)
+    if everify:
+        # Relevant to a STEM OPT extension, but it says nothing about
+        # whether this employer sponsors a visa. A note, never a status.
+        result['notes'] = [EVERIFY_NOTE]
+        result['everify_evidence'] = everify
+    return result
+
+
+#: Recorded as a note only. See `assess_sponsorship`.
+EVERIFY_PATTERN = r'\be-?\s?verify\b'
+EVERIFY_NOTE = ('Posting says the employer participates in E-Verify: relevant '
+                'to a STEM OPT extension, not a statement about sponsorship')
+
+
+def _is_hard_block(reason, evidence):
+    """A blocking match that rules an F-1 / OPT candidate out on its own.
+
+    Citizenship, clearance, citizen/PR-only and export-control rules do; so
+    does a sponsorship refusal scoped to the future. A bare "we do not
+    sponsor" does not say how OPT is treated (OPT itself needs no employer
+    sponsorship), so it is a question for the employer, not a verdict.
+    """
+    if reason in Config.AUTH_HARD_BLOCK_REASONS:
+        return True
+    return bool(evidence and re.search(Config.AUTH_FUTURE_SCOPE_PATTERN, evidence, re.I))
+
+
+def _classify_text(text):
+    """Hard RED, then soft refusals as YELLOW, then GREEN, then YELLOW;
+    UNKNOWN when none match.
+
+    Every blocking pattern is checked for a hard block before any soft one
+    is accepted, so "Sponsorship Available: No ... must be a U.S. citizen"
+    reports the citizenship requirement rather than whichever came first.
+    """
+    soft = None
     for pattern, reason in Config.AUTH_BLOCKING_PATTERNS:
         evidence = find_evidence(text, pattern)
-        if evidence:
-            return _result(RED, reason, evidence, 'job_description')
+        if not evidence:
+            continue
+        if _is_hard_block(reason, evidence):
+            return _result(RED, reason, evidence, 'job_description',
+                           matched_text=_matched(text, pattern))
+        soft = soft or (pattern, reason, evidence)
+    if soft:
+        pattern, reason, evidence = soft
+        return _result(YELLOW, f'{reason}; how OPT is treated is not stated', evidence,
+                       'job_description', matched_text=_matched(text, pattern))
 
-    for pattern, reason in Config.AUTH_FRIENDLY_PATTERNS:
-        evidence = find_evidence(text, pattern)
-        if evidence:
-            return _result(GREEN, reason, evidence, 'job_description')
-
-    for pattern, reason in Config.AUTH_UNCLEAR_PATTERNS:
-        evidence = find_evidence(text, pattern)
-        if evidence:
-            return _result(YELLOW, reason, evidence, 'job_description')
+    for status, patterns in ((GREEN, Config.AUTH_FRIENDLY_PATTERNS),
+                             (YELLOW, Config.AUTH_UNCLEAR_PATTERNS)):
+        for pattern, reason in patterns:
+            evidence = find_evidence(text, pattern)
+            if evidence:
+                return _result(status, reason, evidence, 'job_description',
+                               matched_text=_matched(text, pattern))
 
     return _result(UNKNOWN, 'Work authorization not mentioned in the posting',
                    None, None)
 
 
-def _result(status, reason, evidence, evidence_source):
+def _matched(text, pattern):
+    """The exact words the pattern matched — "Sponsorship Available: No" —
+    so a verdict can quote them rather than only the surrounding sentence."""
+    found = re.search(pattern, text, re.I)
+    return found.group(0).strip() if found else None
+
+
+def _result(status, reason, evidence, evidence_source, matched_text=None):
     return {
         'status': status,
         'label': _STATUS_LABEL[status],
         'reason': reason,
         'evidence': evidence,
         'evidence_source': evidence_source,
+        'matched_text': matched_text,
         'score': _STATUS_SCORE[status],
+        'notes': [],
     }
 
 

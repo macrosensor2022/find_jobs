@@ -213,8 +213,22 @@ def summarize_run(run, SourceRun=None, now=None):
         'too_old': run.jobs_stale or 0,
         'error_count': run.error_count or 0,
         'error_summary': run.error_summary,
+        # Speed and coverage side by side, so a faster first result can never
+        # hide that the run read less.
+        'first_result_seconds': getattr(run, 'first_result_seconds', None),
+        'first_verified_seconds': getattr(run, 'first_verified_seconds', None),
+        'first_shortlist_seconds': getattr(run, 'first_shortlist_seconds', None),
+        'coverage': _coverage(run),
         'sources': sources,
     }
+
+
+def _coverage(run):
+    import json
+    try:
+        return json.loads(getattr(run, 'coverage_json', None) or 'null')
+    except (TypeError, ValueError):
+        return None
 
 
 def last_runs(SearchRun, limit=10):

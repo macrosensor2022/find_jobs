@@ -94,6 +94,61 @@ def _apply_detail(url, status):
     )
 
 
+def _gated_apply_label(url, status, eligibility):
+    """The link label, unless the eligibility gate withholds Apply."""
+    if url and (status or '').lower() == 'verified':
+        verdict = (eligibility or {}).get('status')
+        if verdict == 'failed':
+            return 'Not eligible'
+        if verdict != 'ready':
+            return 'Review before applying'
+    return _apply_label(url, status)
+
+
+def _gated_apply_detail(url, status, eligibility):
+    if url and (status or '').lower() == 'verified':
+        verdict = (eligibility or {}).get('status')
+        if verdict == 'failed':
+            return '; '.join(f['reason'] for f in eligibility.get('failures') or [])
+        if verdict == 'needs_review':
+            items = eligibility.get('open_items') or []
+            asks = [q for i in items for q in i.get('questions') or []]
+            return ('Link verified. Check first: ' + '; '.join(i['reason'] for i in items)
+                    + (' Ask the employer: ' + ' '.join(asks) if asks else ''))
+        if verdict != 'ready':
+            return 'Link verified, but this job has not been through the eligibility check yet.'
+    return _apply_detail(url, status)
+
+
+def _experience_requirement(job):
+    from services.shortlist import experience_block, requirement_for
+    return experience_block(requirement_for(job))
+
+
+def _apply_link_summary(job):
+    """The checked apply destination, for the card and the detail view."""
+    from services.apply_link import summary
+    return summary(job)
+
+
+def _eligibility_summary(eligibility):
+    if not eligibility:
+        return {'status': None, 'failures': [], 'open_items': [],
+                'work_authorization': {'state': None, 'label': None, 'reason': None, 'evidence': None},
+                'start_fit': {'state': None, 'label': None, 'reason': None}}
+    def brief(items):
+        return [{'check': i.get('check'), 'reason': i.get('reason'),
+                 'evidence': i.get('evidence'), 'matched_text': i.get('matched_text'),
+                 'questions': i.get('questions') or [],
+                 'details': i.get('details')} for i in items or []]
+    from services.eligibility import start_fit_state, work_authorization_state
+    return {'status': eligibility.get('status'),
+            'failures': brief(eligibility.get('failures')),
+            'open_items': brief(eligibility.get('open_items')),
+            'work_authorization': work_authorization_state(eligibility),
+            'start_fit': start_fit_state(eligibility)}
+
+
 class Job(db.Model):
     __tablename__ = 'jobs'
     __table_args__ = (
@@ -182,7 +237,40 @@ class Job(db.Model):
     # The source's own "last updated" timestamp, when it publishes one. A
     # separate fact from date_posted: editing a listing does not repost it.
     source_updated_at = db.Column(db.DateTime, nullable=True)
+    # When a *relaying* source (Freehire) says it first recorded the listing,
+    # and which upstream board it relayed it from. A third party's first-seen
+    # time is discovery metadata, never a posting date (AGENTS.md #32).
+    source_first_seen_at = db.Column(db.DateTime, nullable=True)
+    source_upstream = db.Column(db.String(40), nullable=True)
+    source_upstream_id = db.Column(db.String(255), nullable=True)
+    # The employer's own requisition number and application deadline, only as
+    # the employer's ATS publishes them (Greenhouse requisition_id /
+    # application_deadline, Workday jobReqId / endDate). NULL means the source
+    # did not say -- never derived from a URL or a title.
+    requisition_id = db.Column(db.String(64), nullable=True)
+    closing_date = db.Column(db.DateTime, nullable=True)
     last_verified_at = db.Column(db.DateTime, nullable=True)
+    # The apply destination the "Apply on employer site" button opens, and the
+    # proof it works (services/apply_link). Stricter than
+    # application_url_status, which is a page-level check: verified here
+    # means the employer's own record (or page) matched this employer and
+    # requisition, was accepting applications and had an application path.
+    # For a relayed listing it is the employer's posting found by requisition;
+    # the relay link stays in application_url as the source listing.
+    employer_apply_url = db.Column(db.String(500), nullable=True)
+    apply_link_kind = db.Column(db.String(24), nullable=True)      # application_form | employer_posting
+    apply_link_status = db.Column(db.String(20), nullable=True)    # NULL = not checked yet
+    apply_link_checked_at = db.Column(db.DateTime, nullable=True)
+    apply_link_verified_at = db.Column(db.DateTime, nullable=True)
+    apply_link_detail = db.Column(db.Text, nullable=True)          # JSON: checks, detail, retry
+    # What the employer's posting states about cohort, degree, graduation and
+    # start windows, work arrangement and authorization wording, each with
+    # its excerpt (services/posting_facts; JSON). Rebuilt on every score.
+    posting_facts = db.Column(db.Text, nullable=True)
+    # When a tracked fact (title, cohort, start window, location,
+    # authorization wording) last changed. A posting-date change alone is
+    # not material and never moves this (services/changes).
+    last_material_change_at = db.Column(db.DateTime, nullable=True)
     verification_status = db.Column(db.String(20), default='unverified')
     # unverified | active | expired | unreachable
     is_expired = db.Column(db.Boolean, default=False)
@@ -273,6 +361,8 @@ class Job(db.Model):
     # Which ATS supplied the description text, and when we fetched it. `source`
     # still names who *discovered* the posting; this records who supplied the
     # body, so the two are never confused.
+    # 'freehire_preview' marks a relayed, truncated preview: still to be read
+    # from the employer's ATS (services/enrichment.is_relayed_preview).
     description_source = db.Column(db.String(32), nullable=True)
     description_fetched_at = db.Column(db.DateTime, nullable=True)
 
@@ -306,6 +396,16 @@ class Job(db.Model):
         """
         from services.maintenance import live_freshness as _live
         return _live(self.date_posted, now=now)
+
+    def eligibility(self):
+        """The stored eligibility verdict (services/eligibility), or None."""
+        import json
+        try:
+            detail = json.loads(self.priority_breakdown or '{}')
+        except (TypeError, ValueError):
+            return None
+        verdict = detail.get('eligibility') if isinstance(detail, dict) else None
+        return verdict if isinstance(verdict, dict) else None
 
     def live_lifecycle_status(self, now=None):
         """Lifecycle status recomputed against *now*.
@@ -387,19 +487,33 @@ class Job(db.Model):
             'application_url': self.application_url,
             'application_url_status': self.application_url_status or 'unknown',
             'application_url_checked_at': _iso(self.application_url_checked_at),
-            # Apply Now is shown only after the stored URL has been checked live.
+            # Apply Now needs both a link checked live AND an eligibility gate
+            # of `ready` (services/eligibility). A row scored before the gate
+            # existed has no verdict, which is not the same as `ready`.
             'can_apply': bool(
                 self.application_url
                 and self.application_url_status == 'verified'
+                and (self.eligibility() or {}).get('status') == 'ready'
             ),
-            'can_apply_label': _apply_label(
-                self.application_url, self.application_url_status
+            'can_apply_label': _gated_apply_label(
+                self.application_url, self.application_url_status,
+                self.eligibility(),
             ),
-            'apply_status_detail': _apply_detail(
-                self.application_url, self.application_url_status
+            'apply_status_detail': _gated_apply_detail(
+                self.application_url, self.application_url_status,
+                self.eligibility(),
             ),
+            'eligibility': _eligibility_summary(self.eligibility()),
+            'apply_link': _apply_link_summary(self),
+            # The experience requirement in the posting's words, for the
+            # detail view only (a regex pass over the full description).
+            'experience_requirement': None if summary else _experience_requirement(self),
             'date_posted_origin': self.date_posted_origin or 'unknown',
             'source_updated_at': _iso(self.source_updated_at),
+            'source_first_seen_at': _iso(self.source_first_seen_at),
+            'source_upstream': self.source_upstream,
+            'requisition_id': self.requisition_id,
+            'closing_date': _iso(self.closing_date),
             'discovered_at':_iso(self.date_scraped),
             'last_verified_at':_iso(self.last_verified_at),
             'verification_status': self.verification_status or 'unverified',
@@ -611,6 +725,7 @@ class UserProfile(db.Model):
     opt_start_date = db.Column(db.Date, nullable=True)
     stem_eligible = db.Column(db.Boolean, default=True)
     unemployment_days = db.Column(db.Integer, default=0)
+    current_location = db.Column(db.String(255), nullable=True)
     
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -628,6 +743,7 @@ class UserProfile(db.Model):
             'opt_start_date':_iso(self.opt_start_date),
             'stem_eligible': self.stem_eligible,
             'unemployment_days': self.unemployment_days,
+            'current_location': self.current_location,
         }
 
 
@@ -766,12 +882,15 @@ class ProfileSkill(db.Model):
     proficiency = db.Column(db.Integer, default=3)  # 1-5, drives skill weighting
     years = db.Column(db.Float, nullable=True)
     is_active = db.Column(db.Boolean, default=True)
+    # professional | project | stated. A resume may present only
+    # 'professional' skills as work experience.
+    evidence = db.Column(db.String(20), nullable=True)
 
     def to_dict(self):
         return {
             'id': self.id, 'name': self.name, 'category': self.category,
             'proficiency': self.proficiency, 'years': self.years,
-            'is_active': self.is_active,
+            'is_active': self.is_active, 'evidence': self.evidence,
         }
 
 
@@ -834,12 +953,16 @@ class ProfileProject(db.Model):
     description = db.Column(db.Text)
     tech_stack = db.Column(db.Text)  # JSON list
     url = db.Column(db.String(500))
+    # completed | in_progress. An in-progress project is never presented as
+    # finished work.
+    status = db.Column(db.String(20), default='completed')
     created_at = db.Column(db.DateTime, default=_utcnow)
 
     def to_dict(self):
         return {
             'id': self.id, 'name': self.name, 'description': self.description,
             'tech_stack': _load_json(self.tech_stack, []), 'url': self.url,
+            'status': self.status or 'completed',
         }
 
 
@@ -1081,6 +1204,43 @@ class Notification(db.Model):
         }
 
 
+class JobChange(db.Model):
+    """One material change to a stored posting (services/changes).
+
+    Kept small: the last ``Config.JOB_CHANGE_HISTORY_LIMIT`` per job. A change
+    on a job the user applied to is an alert until acknowledged; the
+    application row, its notes and its events are never touched by it.
+    """
+    __tablename__ = 'job_change'
+    __table_args__ = (
+        db.Index('idx_jobchange_job', 'job_id'),
+        db.Index('idx_jobchange_alert', 'affects_application', 'acknowledged_at'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    job_id = db.Column(db.Integer, db.ForeignKey('jobs.id'), nullable=False)
+    field = db.Column(db.String(32), nullable=False)   # title|cohort|start_window|...
+    old_value = db.Column(db.Text)
+    new_value = db.Column(db.Text)
+    evidence = db.Column(db.Text)                      # the posting's new wording
+    source = db.Column(db.String(50))
+    conflict = db.Column(db.Text, nullable=True)       # the conflict it introduces
+    affects_application = db.Column(db.Boolean, default=False)
+    detected_at = db.Column(db.DateTime, default=_utcnow)
+    acknowledged_at = db.Column(db.DateTime, nullable=True)
+
+    def to_dict(self):
+        return {
+            'id': self.id, 'job_id': self.job_id, 'field': self.field,
+            'old_value': self.old_value, 'new_value': self.new_value,
+            'evidence': self.evidence, 'source': self.source,
+            'conflict': self.conflict,
+            'affects_application': bool(self.affects_application),
+            'detected_at': _iso(self.detected_at),
+            'acknowledged_at': _iso(self.acknowledged_at),
+        }
+
+
 class SearchRun(db.Model):
     """One row per scrape run (manual or scheduled)."""
     __tablename__ = 'search_run'
@@ -1106,12 +1266,20 @@ class SearchRun(db.Model):
     excellent_matches = db.Column(db.Integer, default=0)
     error_count = db.Column(db.Integer, default=0)
     error_summary = db.Column(db.Text)
+    first_result_seconds = db.Column(db.Float, nullable=True)
+    first_verified_seconds = db.Column(db.Float, nullable=True)
+    first_shortlist_seconds = db.Column(db.Float, nullable=True)
+    # {"complete": bool, "failed": [...], "timed_out": [...], "disabled": [...]}
+    coverage_json = db.Column(db.Text, nullable=True)
     started_at = db.Column(db.DateTime, default=_utcnow)
     completed_at = db.Column(db.DateTime, nullable=True)
 
     def to_dict(self):
         return {
             'id': self.id, 'trigger': self.trigger, 'status': self.status,
+            'first_verified_seconds': self.first_verified_seconds,
+            'first_shortlist_seconds': self.first_shortlist_seconds,
+            'coverage': _load_json(self.coverage_json, None),
             'sources': _load_json(self.sources, []),
             'keywords': _load_json(self.keywords, []),
             'jobs_discovered': self.jobs_discovered,
@@ -1131,6 +1299,7 @@ class SearchRun(db.Model):
             'excellent_matches': self.excellent_matches,
             'error_count': self.error_count,
             'error_summary': self.error_summary,
+            'first_result_seconds': self.first_result_seconds,
             'started_at':_iso(self.started_at),
             'completed_at':_iso(self.completed_at),
         }
@@ -1163,6 +1332,9 @@ class SourceRun(db.Model):
     avg_match = db.Column(db.Float, nullable=True)
     duration_seconds = db.Column(db.Float, nullable=True)
     message = db.Column(db.Text)                         # why empty / disabled
+    fetch_seconds = db.Column(db.Float, nullable=True)        # network wait
+    process_seconds = db.Column(db.Float, nullable=True)      # filter/score/store
+    first_batch_seconds = db.Column(db.Float, nullable=True)  # first batch stored
     error_message = db.Column(db.Text)
     started_at = db.Column(db.DateTime, default=_utcnow)
     completed_at = db.Column(db.DateTime, nullable=True)
@@ -1180,6 +1352,9 @@ class SourceRun(db.Model):
             'missing_apply_url': self.missing_apply_url,
             'avg_match': self.avg_match,
             'duration_seconds': self.duration_seconds,
+            'fetch_seconds': self.fetch_seconds,
+            'process_seconds': self.process_seconds,
+            'first_batch_seconds': self.first_batch_seconds,
             'message': self.message,
             'error_message': self.error_message,
             'started_at':_iso(self.started_at),
@@ -1228,3 +1403,33 @@ class UnparsedLocation(db.Model):
     hit_count = db.Column(db.Integer, default=0)
     last_seen = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                           onupdate=lambda: datetime.now(timezone.utc))
+
+
+class ApiQuotaUsage(db.Model):
+    """Calls sent to a metered API, one row per provider per UTC day.
+
+    Written only by ``services.api_quota`` -- a call is counted before it is
+    sent, so failed requests are included. Day, billing-cycle and lifetime
+    usage are sums of these rows.
+    """
+    __tablename__ = 'api_quota_usage'
+    __table_args__ = (
+        db.UniqueConstraint('provider', 'day', name='uq_api_quota_usage_day'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    provider = db.Column(db.String(40), nullable=False)
+    day = db.Column(db.String(10), nullable=False)  # YYYY-MM-DD, UTC
+    calls = db.Column(db.Integer, nullable=False, default=0)
+
+
+class ApiQuotaState(db.Model):
+    """Per-provider quota bookkeeping: the one-off seed of calls made before
+    tracking, a 429 pause, and the query-rotation cursor."""
+    __tablename__ = 'api_quota_state'
+
+    provider = db.Column(db.String(40), primary_key=True)
+    seed_applied = db.Column(db.Integer, nullable=False, default=0)
+    blocked_until = db.Column(db.String(40))  # ISO-8601 UTC
+    block_reason = db.Column(db.String(200))
+    cursor = db.Column(db.Integer, nullable=False, default=0)

@@ -13,7 +13,10 @@ import time
 from datetime import datetime, timezone
 
 from config.settings import Config
-from scrapers.base_scraper import BaseScraper
+from scrapers.base_scraper import (
+    STOP_STATUSES, BaseScraper, api_failure_reason, provider_message,
+)
+from services.api_quota import QuotaExhausted, rotated
 
 logger = logging.getLogger(__name__)
 
@@ -25,10 +28,27 @@ class JSearchScraper(BaseScraper):
         self.api_key = getattr(Config, 'JSEARCH_API_KEY', '') or ''
         self.host = getattr(Config, 'JSEARCH_HOST', 'jsearch.p.rapidapi.com')
         self.base_url = getattr(
-            Config, 'JSEARCH_BASE_URL', 'https://jsearch.p.rapidapi.com/search'
+            Config, 'JSEARCH_BASE_URL', 'https://jsearch.p.rapidapi.com/search-v2'
         )
         self.max_calls = int(getattr(Config, 'MAX_JSEARCH_CALLS', 8))
         self.calls_used = 0
+        self.secrets = (self.api_key,)
+        self.quota_provider = 'jsearch'
+        self.reset_counters()
+
+    def reset_counters(self):
+        self.calls_ok = 0
+        self.last_error = None
+        # Set when the run must send nothing more: quota exhausted, or a
+        # 401/403/429 that a retry inside the same run would only repeat.
+        self.stopped = None
+
+    def failure_message(self):
+        """Every call failing is a failed source, not an empty one: a rejected
+        key or an exhausted quota must not read as "no jobs today"."""
+        if not self.calls_ok and (self.stopped or (self.calls_used and self.last_error)):
+            return f'JSearch: {self.stopped or self.last_error}'
+        return None
 
     def _has_credentials(self) -> bool:
         return bool(self.api_key)
@@ -56,18 +76,18 @@ class JSearchScraper(BaseScraper):
             return []
 
         self.calls_used = 0
+        self.reset_counters()
         queries = list(getattr(Config, 'JSEARCH_QUERIES', []) or [])
         if not queries and keywords:
-            # Fallback: a few role×location pairs
-            locs = (locations or ['United States', 'India'])[:2]
-            for kw in (keywords or [])[:2]:
-                for loc in locs:
-                    queries.append(f'{kw} in {loc}')
+            # Fallback: a few role x location pairs, U.S. only.
+            for kw in (keywords or [])[:4]:
+                queries.append(f'{kw} in United States')
+        start = self.quota.cursor() if self.quota is not None else 0
 
         all_jobs = []
         seen = set()
-        for q in queries:
-            if self.calls_used >= self.max_calls:
+        for q in rotated(queries, start):
+            if self.calls_used >= self.max_calls or self.stopped:
                 break
             for j in self._fetch(q):
                 key = (j.get('external_id') or j.get('job_url') or '').strip()
@@ -77,6 +97,9 @@ class JSearchScraper(BaseScraper):
                     seen.add(key)
                 all_jobs.append(j)
 
+        if self.quota is not None and self.calls_used:
+            # A query that was sent is spent, even if it failed.
+            self.quota.advance(self.calls_used)
         logger.info(
             f'JSearch scrape done: {len(all_jobs)} jobs, '
             f'calls_used={self.calls_used}/{self.max_calls}'
@@ -92,11 +115,16 @@ class JSearchScraper(BaseScraper):
             'X-RapidAPI-Host': self.host,
             'Accept': 'application/json',
         }
+        # v5 (/search-v2): no `page` parameter, and `country` is required to
+        # stay in the right index — the India queries would otherwise search
+        # the US one. Listings arrive under `data.jobs` with a `data.cursor`
+        # for the next page; one call per query is the budget, so the cursor
+        # is deliberately not followed.
         params = {
             'query': query,
-            'page': '1',
             'num_pages': '1',
-            'date_posted': 'week',
+            'country': 'in' if 'india' in query.lower() else 'us',
+            'date_posted': getattr(Config, 'JSEARCH_DATE_POSTED', 'all'),
         }
         try:
             time.sleep(0.4)
@@ -105,10 +133,20 @@ class JSearchScraper(BaseScraper):
             )
             self.calls_used += 1
             if resp.status_code != 200:
-                logger.warning(f'JSearch HTTP {resp.status_code} for query={query!r}')
+                self.last_error = api_failure_reason(resp.status_code, 'JSEARCH_API_KEY',
+                    self.redact(provider_message(resp)))
+                logger.warning(f'JSearch {self.last_error} for query={query!r}')
+                if resp.status_code in STOP_STATUSES:
+                    self.stopped = self.last_error
+                    if resp.status_code == 429 and self.quota is not None:
+                        self.quota.block_until_reset('JSearch returned HTTP 429')
                 return []
-            data = resp.json()
-            items = data.get('data') or []
+            items, problem = self._listings(resp)
+            if problem:
+                self.last_error = problem
+                logger.warning(f'JSearch {problem} for query={query!r}')
+                return []
+            self.calls_ok += 1
             jobs = []
             for item in items:
                 parsed = self.parse_job_listing(item)
@@ -119,10 +157,39 @@ class JSearchScraper(BaseScraper):
                 f"(calls {self.calls_used}/{self.max_calls})"
             )
             return jobs
+        except QuotaExhausted as exc:
+            # Nothing was sent, so nothing to count here.
+            self.stopped = str(exc)
+            logger.info(f'JSearch: {exc}')
+            return []
         except Exception as e:
             self.calls_used += 1
-            logger.warning(f'JSearch fetch error: {e}')
+            self.last_error = self.redact(e)[:200]
+            logger.warning(f'JSearch fetch error: {self.last_error}')
             return []
+
+    def _listings(self, resp):
+        """(listings, problem). v5 is read from what it returns, not from
+        the v1 assumption of a bare top-level `data` list."""
+        try:
+            body = resp.json()
+        except ValueError:
+            return [], 'response was not JSON'
+        if not isinstance(body, dict):
+            return [], f'unexpected response type {type(body).__name__}'
+        if str(body.get('status', '')).upper() == 'ERROR':
+            error = body.get('error') or {}
+            detail = error.get('message') if isinstance(error, dict) else error
+            return [], f'provider error: {self.redact(detail or body)[:160]}'
+        data = body.get('data')
+        for candidate in (data,
+                          data.get('jobs') if isinstance(data, dict) else None,
+                          body.get('jobs')):
+            if isinstance(candidate, list):
+                return candidate, None
+        return [], ('unrecognised response shape: keys '
+                    f'{sorted(body)[:12]}'
+                    + (f', data keys {sorted(data)[:12]}' if isinstance(data, dict) else ''))
 
     def parse_job_listing(self, job_data: dict) -> dict:
         if not isinstance(job_data, dict):
